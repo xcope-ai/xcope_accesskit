@@ -40,3 +40,8 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
   menu item whose shortcut is Mac modifiers plus one character; compiled for both Apple targets, never run on a Mac.
   Open for a Mac: named keys on menu items, listing custom attributes in `accessibilityAttributeNames`, double
   announcement.
+- **2026-09-29.** The Windows shortcut revised (`03aac0b`), by the maintainer's ruling: `AcceleratorKey` carries
+  `keyboard_shortcut` verbatim, as Chromium, Firefox and Core-AAM do; the respelling is removed, so a reader meets the
+  same string from this adapter as from a browser. The event test (Wine) holds `Control+Shift+T` and `Control+K Meta+K`
+  byte-identical and fails with the respelling restored. The Windows mapping now carries no fork-only policy and can be
+  offered upstream.
