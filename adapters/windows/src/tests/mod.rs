@@ -333,5 +333,6 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusEventHandler_Impl {
     }
 }
 
+mod shortcuts;
 mod simple;
 mod subclassed;

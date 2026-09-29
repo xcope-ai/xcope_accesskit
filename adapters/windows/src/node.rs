@@ -31,6 +31,7 @@ use windows::{
 use crate::{
     context::Context,
     filters::{filter, filter_with_root_exception},
+    shortcut::write_windows_key_shortcuts,
     text::PlatformRange as PlatformTextRange,
     util::*,
 };
@@ -428,6 +429,32 @@ impl NodeWrapper<'_> {
         self.node
             .placeholder()
             .map(|s| StrWrapper::new(s, self.string_buffer))
+    }
+
+    /// `AcceleratorKey`: the node's keyboard shortcuts, respelled from the
+    /// ARIA grammar (`Control+Shift+T`) to the Windows one (`Ctrl+Shift+T`)
+    /// by [`write_windows_key_shortcuts`]. Chromium and Firefox hand UIA the
+    /// `aria-keyshortcuts` value verbatim; the Windows spelling is what a
+    /// native menu shows and what a reader speaks beside it.
+    fn accelerator_key(&mut self) -> Option<WideString<'_>> {
+        let shortcuts = self.node.data().keyboard_shortcut()?;
+        if shortcuts.trim().is_empty() {
+            return None;
+        }
+        let mut result = WideString::new(self.string_buffer);
+        write_windows_key_shortcuts(shortcuts, &mut result).unwrap();
+        Some(result)
+    }
+
+    /// `AccessKey`, verbatim, as Chromium's `UIA_AccessKeyPropertyId` does:
+    /// the modifier that activates an access key depends on whether a menu
+    /// is open, which only the application knows.
+    fn access_key(&mut self) -> Option<StrWrapper<'_>> {
+        self.node
+            .data()
+            .access_key()
+            .filter(|key| !key.is_empty())
+            .map(|key| StrWrapper::new(key, self.string_buffer))
     }
 
     fn is_content_element(&self) -> bool {
@@ -1311,6 +1338,8 @@ properties! {
     (UIA_FullDescriptionPropertyId, description),
     (UIA_CulturePropertyId, culture),
     (UIA_HelpTextPropertyId, placeholder),
+    (UIA_AcceleratorKeyPropertyId, accelerator_key),
+    (UIA_AccessKeyPropertyId, access_key),
     (UIA_IsContentElementPropertyId, is_content_element),
     (UIA_IsControlElementPropertyId, is_content_element),
     (UIA_IsEnabledPropertyId, is_enabled),
