@@ -29,7 +29,12 @@ use objc2_foundation::{
 };
 use std::rc::{Rc, Weak};
 
-use crate::{context::Context, filters::filter, util::*};
+use crate::{
+    context::Context,
+    filters::filter,
+    shortcut::{MenuItemKeyEquivalent, mac_key_shortcuts, menu_item_key_equivalent},
+    util::*,
+};
 
 const SCROLL_TO_VISIBLE_ACTION: &str = "AXScrollToVisible";
 
@@ -308,7 +313,7 @@ pub(crate) enum Value {
 
 pub(crate) struct NodeWrapper<'a>(pub(crate) &'a NodeRef<'a>);
 
-impl NodeWrapper<'_> {
+impl<'a> NodeWrapper<'a> {
     fn is_root(&self) -> bool {
         self.0.is_root()
     }
@@ -374,6 +379,28 @@ impl NodeWrapper<'_> {
 
     fn is_container_with_selectable_children(&self) -> bool {
         self.0.is_container_with_selectable_children() && self.0.role() != Role::TabList
+    }
+
+    /// The node's keyboard shortcuts, unless there are none to speak.
+    pub(crate) fn keyboard_shortcut(&self) -> Option<&'a str> {
+        self.0
+            .data()
+            .keyboard_shortcut()
+            .filter(|shortcuts| !shortcuts.trim().is_empty())
+    }
+
+    /// The key equivalent a menu item publishes as `AXMenuItemCmdChar` and
+    /// `AXMenuItemCmdModifiers`, for the menu item roles only: those are the
+    /// attributes of `NSAccessibilityMenuItemRole`, and every other role has
+    /// only `AXKeyShortcutsValue`.
+    pub(crate) fn menu_item_key_equivalent(&self) -> Option<MenuItemKeyEquivalent> {
+        if !matches!(
+            self.0.role(),
+            Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio
+        ) {
+            return None;
+        }
+        menu_item_key_equivalent(self.keyboard_shortcut()?)
     }
 
     pub(crate) fn is_item_like(&self) -> bool {
@@ -1088,14 +1115,25 @@ declare_class!(
         }
 
         #[method_id(accessibilityAttributeValue:)]
-        fn accessibility_attribute_value(&self, attr: &NSString) -> Option<Id<NSString>> {
+        fn accessibility_attribute_value(&self, attr: &NSString) -> Option<Id<NSObject>> {
             self.resolve(|node| {
                 if attr == ns_string!("AXBrailleLabel") && node.has_braille_label() {
-                    return Some(NSString::from_str(node.braille_label().unwrap()))
+                    return Some(Id::into_super(NSString::from_str(node.braille_label().unwrap())))
                 } else if attr == ns_string!("AXBrailleRoleDescription") && node.has_braille_role_description() {
-                    return Some(NSString::from_str(node.braille_role_description().unwrap()))
+                    return Some(Id::into_super(NSString::from_str(node.braille_role_description().unwrap())))
                 } else if attr == ns_string!("AXDOMIdentifier") && node.has_html_id() {
-                    return Some(NSString::from_str(node.html_id().unwrap()))
+                    return Some(Id::into_super(NSString::from_str(node.html_id().unwrap())))
+                } else if attr == ns_string!("AXKeyShortcutsValue") {
+                    let shortcuts = NodeWrapper(node).keyboard_shortcut()?;
+                    return Some(Id::into_super(NSString::from_str(&mac_key_shortcuts(shortcuts))))
+                } else if attr == ns_string!("AXMenuItemCmdChar") {
+                    let equivalent = NodeWrapper(node).menu_item_key_equivalent()?;
+                    let mut character = [0; 4];
+                    let character = equivalent.character.encode_utf8(&mut character);
+                    return Some(Id::into_super(NSString::from_str(character)))
+                } else if attr == ns_string!("AXMenuItemCmdModifiers") {
+                    let equivalent = NodeWrapper(node).menu_item_key_equivalent()?;
+                    return Some(Id::into_super(Id::into_super(NSNumber::new_u32(equivalent.modifiers))))
                 }
 
                 None
@@ -1293,6 +1331,7 @@ declare_class!(
                     return node.has_braille_label()
                         || node.has_braille_role_description()
                         || node.has_html_id()
+                        || NodeWrapper(node).keyboard_shortcut().is_some()
                 }
                 if selector == sel!(accessibilityURL) {
                     return node.supports_url();
