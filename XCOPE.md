@@ -21,4 +21,4 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
   6. Android: no attach path for a NativeActivity application (to verify).
 
   Repairs dispatched for the three AT-SPI gaps (one branch, `fix/atspi-surface`) and the Windows and macOS shortcuts
-  (`fix/shortcut-windows-macos`).
+  (`fix/shortcut-windows-macos`); the Android attach path is unassigned.
