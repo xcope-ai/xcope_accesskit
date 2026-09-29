@@ -45,3 +45,9 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
   same string from this adapter as from a browser. The event test (Wine) holds `Control+Shift+T` and `Control+K Meta+K`
   byte-identical and fails with the respelling restored. The Windows mapping now carries no fork-only policy and can be
   offered upstream.
+- **2026-09-29.** The toolkit now consumes the fork: every AccessKit crate it uses comes from this repository by
+  `git` + `rev` (`ead3f7a`), with one copy of each in its lockfile, and its cargo-deny allows this one git source. Its
+  AT-SPI bus arms read the repairs end to end on a private bus: a disabled row reads neither enabled nor sensitive,
+  lists `click` and refuses it; a chorded row's binding reads `;;<Control><Shift>C` with `keyshortcuts` verbatim; a
+  select reads EXPANDABLE, HAS_POPUP (`listbox`) and `expand`/`collapse` by name, and opens and shuts on them. Put back
+  on upstream 0.24.1, each of those readings fails.
