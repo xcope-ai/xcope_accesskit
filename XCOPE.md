@@ -30,3 +30,13 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
   leaves focus and scroll-into-view to the Component interface, and refuses every action on a disabled node (GTK 3 and
   the Windows adapter), keeping `click` listed. Worth offering upstream as they are. Orca-side findings, not ours to
   fix: `Alt+ArrowDown` is spoken as "<Alt>ArrowDown", and a label ending in `+` is dropped.
+- **2026-09-29.** The macOS and Windows shortcuts repaired on `fix/shortcut-windows-macos` and carried on `main`
+  (`c3a55c0`, `9beb5c7`). Windows publishes `AcceleratorKey` from `keyboard_shortcut` and `AccessKey` from `access_key`,
+  with change events; the accelerator is respelled for Windows readers (`Control` -> `Ctrl`, `Meta` -> `Win`, `Escape`
+  -> `Esc`), which departs from Chromium, Firefox and Core-AAM (all pass the ARIA string through) - one function to drop
+  if the raw string is preferred. Tests: the translation and the change event ran (Linux, and Wine 11 on a private
+  Xvfb); the UIA-client test is compiled, never run on Windows. macOS publishes `AXKeyShortcutsValue` (Core-AAM;
+  WebKit's `Meta` -> `Command`, `Alt` -> `Option`) on any element, and `AXMenuItemCmdChar`/`AXMenuItemCmdModifiers` on a
+  menu item whose shortcut is Mac modifiers plus one character; compiled for both Apple targets, never run on a Mac.
+  Open for a Mac: named keys on menu items, listing custom attributes in `accessibilityAttributeNames`, double
+  announcement.
