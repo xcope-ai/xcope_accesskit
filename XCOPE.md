@@ -22,3 +22,11 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
 
   Repairs dispatched for the three AT-SPI gaps (one branch, `fix/atspi-surface`) and the Windows and macOS shortcuts
   (`fix/shortcut-windows-macos`); the Android attach path is unassigned.
+- **2026-09-29.** The three AT-SPI gaps repaired on `fix/atspi-surface` and carried on `main` (`b4ad180`, `d52f3b2`,
+  `f5fa185`), each with tests that fail without the fix. The key binding follows Chromium: the ARIA text goes to the
+  `keyshortcuts` object attribute (which Orca reads first), and the default action's key binding carries GTK's
+  `;;<Control>d` accelerator form, checked against Orca 50.2's own parser. The states follow Chromium's `GetAtkState`.
+  The Action interface lists actions in Chromium's order, adds `expand`/`collapse` (AT-SPI has no other door to them),
+  leaves focus and scroll-into-view to the Component interface, and refuses every action on a disabled node (GTK 3 and
+  the Windows adapter), keeping `click` listed. Worth offering upstream as they are. Orca-side findings, not ours to
+  fix: `Alt+ArrowDown` is spoken as "<Alt>ArrowDown", and a label ending in `+` is dropped.
