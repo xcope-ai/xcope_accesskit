@@ -9,8 +9,8 @@
 // found in the LICENSE.chromium file.
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Live, NodeId, Orientation, Point, Rect, Role,
-    Toggled, TreeId,
+    Action, ActionData, ActionRequest, Affine, HasPopup, Live, NodeId, Orientation, Point, Rect,
+    Role, Toggled, TreeId,
 };
 use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree, TreeState};
 use atspi_common::{
@@ -336,6 +336,17 @@ impl NodeWrapper<'_> {
         if atspi_role != AtspiRole::ToggleButton && state.toggled().is_some() {
             atspi_state.insert(State::Checkable);
         }
+        // As Chromium's `GetAtkState` does: a node that can be expanded is
+        // EXPANDABLE whether or not it is, and EXPANDED while it is.
+        if let Some(expanded) = state.data().is_expanded() {
+            atspi_state.insert(State::Expandable);
+            if expanded {
+                atspi_state.insert(State::Expanded);
+            }
+        }
+        if state.has_popup().is_some() {
+            atspi_state.insert(State::HasPopup);
+        }
         if state.is_busy() {
             atspi_state.insert(State::Busy);
         }
@@ -444,6 +455,18 @@ impl NodeWrapper<'_> {
         // for a shortcut before it reads any action's key binding.
         if let Some(shortcut) = self.keyboard_shortcut() {
             attributes.insert("keyshortcuts", shortcut.to_string());
+        }
+        // HAS_POPUP says there is a popup; the attribute says what kind,
+        // spelled as Chromium's `ComputeAttributes` spells `aria-haspopup`.
+        if let Some(popup) = self.0.has_popup() {
+            let kind = match popup {
+                HasPopup::Menu => "menu",
+                HasPopup::Listbox => "listbox",
+                HasPopup::Tree => "tree",
+                HasPopup::Grid => "grid",
+                HasPopup::Dialog => "dialog",
+            };
+            attributes.insert("haspopup", kind.to_string());
         }
 
         attributes
@@ -2096,20 +2119,33 @@ pub struct CacheNode {
 
 #[cfg(test)]
 mod tests {
-    use super::PlatformNode;
-    use crate::{Adapter, AdapterCallback, AppContext, Event, WindowBounds};
+    use super::{NodeIdOrRoot, PlatformNode};
+    use crate::{Adapter, AdapterCallback, AppContext, Event, ObjectEvent, State, WindowBounds};
     use accesskit::{
-        ActionHandler, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+        ActionHandler, ActionRequest, HasPopup, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
     };
     use accesskit_consumer::FullNodeId;
     use atspi_common::InterfaceSet;
+    use std::sync::{Arc, Mutex};
 
-    struct NoOpCallback;
+    type States = Arc<Mutex<Vec<(State, bool)>>>;
 
-    impl AdapterCallback for NoOpCallback {
+    /// Keeps the state changes the adapter announces, which a client hears
+    /// as `object:state-changed:<state>`.
+    struct StateRecorder(States);
+
+    impl AdapterCallback for StateRecorder {
         fn register_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
         fn unregister_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
-        fn emit_event(&self, _: &Adapter, _: Event) {}
+        fn emit_event(&self, _: &Adapter, event: Event) {
+            if let Event::Object {
+                target: NodeIdOrRoot::Node(_),
+                event: ObjectEvent::StateChanged(state, value),
+            } = event
+            {
+                self.0.lock().unwrap().push((state, value));
+            }
+        }
     }
 
     struct NoOpActionHandler;
@@ -2121,15 +2157,17 @@ mod tests {
     /// A window holding one node under test, as an application publishes it.
     struct Harness {
         adapter: Adapter,
+        states: States,
     }
 
     impl Harness {
         fn new(node: Node) -> Self {
+            let states = States::default();
             let mut window = Node::new(Role::Window);
             window.set_children(vec![NodeId(1)]);
             let adapter = Adapter::new(
                 &AppContext::new(None),
-                NoOpCallback,
+                StateRecorder(states.clone()),
                 TreeUpdate {
                     nodes: vec![(NodeId(0), window), (NodeId(1), node)],
                     tree: Some(TreeInfo::new(NodeId(0))),
@@ -2140,13 +2178,26 @@ mod tests {
                 WindowBounds::default(),
                 NoOpActionHandler,
             );
-            Self { adapter }
+            Self { adapter, states }
         }
 
         fn node(&self) -> PlatformNode {
             let root = self.adapter.platform_node(self.adapter.root_id());
             let id = root.child_at_index(0).unwrap().unwrap();
             self.adapter.platform_node(id)
+        }
+
+        /// Replaces the node under test, returning the state changes the
+        /// replacement announced.
+        fn update(&mut self, node: Node) -> Vec<(State, bool)> {
+            self.states.lock().unwrap().clear();
+            self.adapter.update(TreeUpdate {
+                nodes: vec![(NodeId(1), node)],
+                tree: None,
+                tree_id: TreeId::ROOT,
+                focus: NodeId(0),
+            });
+            std::mem::take(&mut self.states.lock().unwrap())
         }
     }
 
@@ -2185,5 +2236,78 @@ mod tests {
         let node = harness.node();
         assert_eq!(node.actions().unwrap()[0].key_binding, "");
         assert!(!node.attributes().unwrap().contains_key("keyshortcuts"));
+    }
+
+    fn combo_box(expanded: Option<bool>, popup: Option<HasPopup>) -> Node {
+        let mut node = Node::new(Role::ComboBox);
+        node.set_label("Font");
+        node.add_action(accesskit::Action::Click);
+        if let Some(expanded) = expanded {
+            node.set_expanded(expanded);
+        }
+        if let Some(popup) = popup {
+            node.set_has_popup(popup);
+        }
+        node
+    }
+
+    #[test]
+    fn a_collapsed_node_is_expandable_and_not_expanded() {
+        let harness = Harness::new(combo_box(Some(false), None));
+        let state = harness.node().state();
+        assert!(state.contains(State::Expandable));
+        assert!(!state.contains(State::Expanded));
+    }
+
+    #[test]
+    fn an_expanded_node_is_expandable_and_expanded() {
+        let harness = Harness::new(combo_box(Some(true), None));
+        let state = harness.node().state();
+        assert!(state.contains(State::Expandable));
+        assert!(state.contains(State::Expanded));
+    }
+
+    #[test]
+    fn a_node_without_an_expanded_state_is_not_expandable() {
+        let harness = Harness::new(button(None));
+        let state = harness.node().state();
+        assert!(!state.contains(State::Expandable));
+        assert!(!state.contains(State::Expanded));
+        assert!(!state.contains(State::HasPopup));
+    }
+
+    #[test]
+    fn a_popup_is_a_state_and_its_kind_an_attribute() {
+        let harness = Harness::new(combo_box(Some(false), Some(HasPopup::Listbox)));
+        let node = harness.node();
+        assert!(node.state().contains(State::HasPopup));
+        assert_eq!(
+            node.attributes()
+                .unwrap()
+                .get("haspopup")
+                .map(String::as_str),
+            Some("listbox")
+        );
+    }
+
+    #[test]
+    fn expanding_and_collapsing_announce_expanded_only() {
+        let mut harness = Harness::new(combo_box(Some(false), Some(HasPopup::Menu)));
+        assert_eq!(
+            harness.update(combo_box(Some(true), Some(HasPopup::Menu))),
+            vec![(State::Expanded, true)]
+        );
+        assert_eq!(
+            harness.update(combo_box(Some(false), Some(HasPopup::Menu))),
+            vec![(State::Expanded, false)]
+        );
+    }
+
+    #[test]
+    fn gaining_a_popup_is_announced() {
+        let mut harness = Harness::new(combo_box(None, None));
+        let changes = harness.update(combo_box(Some(false), Some(HasPopup::Dialog)));
+        assert!(changes.contains(&(State::HasPopup, true)));
+        assert!(changes.contains(&(State::Expandable, true)));
     }
 }
