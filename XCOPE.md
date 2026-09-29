@@ -51,3 +51,6 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
   lists `click` and refuses it; a chorded row's binding reads `;;<Control><Shift>C` with `keyshortcuts` verbatim; a
   select reads EXPANDABLE, HAS_POPUP (`listbox`) and `expand`/`collapse` by name, and opens and shuts on them. Put back
   on upstream 0.24.1, each of those readings fails.
+- **2026-09-29.** The three AT-SPI repairs closed, confirmed end to end through the toolkit's AT-SPI bus arms. The
+  Windows shortcut stays open for a Windows test run, the macOS shortcut for a Mac; the Android attach path is
+  unassigned.
