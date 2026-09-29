@@ -54,3 +54,14 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
 - **2026-09-29.** The three AT-SPI repairs closed, confirmed end to end through the toolkit's AT-SPI bus arms. The
   Windows shortcut stays open for a Windows test run, the macOS shortcut for a Mac; the Android attach path is
   unassigned.
+- **2026-09-29.** CI moved from upstream's GitHub Actions to Forgejo on Nix (`9063ee9`, `9c78ed4`, `06f9ee4`; the
+  branch `ci/nix` also holds the injection pair that verified them). A thin flake pins stable 1.97.1 (with the Windows
+  GNU, macOS and iOS-simulator targets) and upstream's MSRV 1.87.0, locked to the toolkit's nixpkgs and rust-overlay;
+  `nix run .#ci` runs upstream's checks in 21 stages (formatters, cargo-deny on eight targets, clippy and rustdoc with
+  `-D warnings` per matrix row, tests on the MSRV, the Android dex rebuilt and compared). `ci.yml` runs it on the `nix`
+  runner on every push and pull request; `windows.yml` cross-builds the four test executables on Linux and runs them on
+  the `windows` runner with a proof-of-run step. Verified in CI: a `ci` run failed only at an injected
+  clippy warning and a `windows` run only at an injected test, then both ran green. Not carried: macOS
+  and iOS tests (no Mac), MSVC, Windows doctests, release-please (every upstream release now conflicts on its deleted
+  files; keep the deletion).
+- **2026-09-29.** The Windows shortcut closed: its UIA-client test passed on real Windows (Server 2025).
