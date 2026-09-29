@@ -1,0 +1,68 @@
+# The fork's CI: `nix run .#ci` on this forge's `nix` runner. The script
+# (nix/scripts/ci.nix) is the whole story - what upstream's GitHub Actions
+# checked, stage by stage, from one Linux machine - and its header says where
+# each of upstream's matrix rows went. This file only checks the commit out
+# and runs it, so a person running `nix run .#ci` before a push runs exactly
+# what this job runs.
+#
+# **Why upstream's workflows are gone.** This forge runs Forgejo Actions on
+# runners labeled `nix` (Lix, sharing their supervisor's /nix store) and one
+# labeled `windows`; it has no `ubuntu-latest`, `macOS-latest` or
+# `windows-latest`, and the actions upstream's jobs were built from -
+# `dtolnay/rust-toolchain`, `Swatinem/rust-cache`, `setup-java`,
+# `android-actions/setup-android`, `EmbarkStudios/cargo-deny-action`, the
+# google-java-format action, `release-please-action` - install into a GitHub
+# runner image that is not here. The flake pins what they installed instead
+# (nix/shared.nix, nix/android.nix), so a toolchain moves only when
+# `flake.lock` does.
+#
+# **What upstream checked that this does not.** The macOS and iOS simulator
+# tests: no Mac is on this forge, so those adapters are linted and documented
+# by cross-target rows and their tests compile under clippy's `--all-targets`,
+# but nothing runs them. The Windows tests run, from
+# .forgejo/workflows/windows.yml. Doctests run on Linux only, for the reason
+# that file's bundle script gives. `release-please` does not run at all: the
+# fork publishes no crates.
+#
+# **On every push to every branch, and on pull requests,** because this is
+# the fork's one gate and it is cheap enough: a cold run is a few minutes of
+# compilation, and the runners' shared store keeps the pinned toolchains, the
+# mingw closure and the Android SDK across runs. Nothing caches `target/`.
+#
+# The checkout is the toolkit's step, reduced to one case: the job fetches its
+# own commit with the job token and checks it out detached. No
+# `actions/checkout` (a JavaScript action, and the `nix` runner carries no
+# `node`), and no third-party Nix setup action: flakes are switched on for this
+# job's own `nix` calls through `NIX_CONFIG`, never by writing the runner's
+# /etc/nix/nix.conf, which is the supervisor's.
+
+name: ci
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: nix
+    env:
+      NIX_CONFIG: "experimental-features = nix-command flakes"
+    timeout-minutes: 60
+    steps:
+      - name: checkout
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          server="${GITHUB_SERVER_URL#http*://}"
+          git init -q
+          git remote add origin "https://x-access-token:$TOKEN@$server/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: ci
+        run: nix run .#ci

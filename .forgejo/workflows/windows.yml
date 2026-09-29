@@ -1,0 +1,253 @@
+# The Windows adapter's tests, run on Windows. Built on Linux, downloaded and
+# run on this forge's Windows runner: upstream's Windows `cargo test` row,
+# which ran on a GitHub Windows machine this forge does not have.
+#
+# **Why it exists beyond parity.** The adapter's UIA tests create real
+# windows and read them back through the UI Automation client, which Wine
+# does not implement (its `IUIAutomation` returns `E_NOTIMPL`), so a fork
+# change to the Windows adapter could be compiled on Linux and never run.
+# The UIA-client test of `keyboard_shortcut` reaching `AcceleratorKey`
+# verbatim was exactly that until this job.
+#
+# **Built on Linux, because one toolchain building every target is the
+# point.** `nix run .#windows-bundle` (nix/scripts/windows-bundle.nix)
+# cross-builds the test executables for `x86_64-pc-windows-gnu` with the
+# flake's MSRV toolchain - upstream's test job ran on the MSRV - and mingw
+# linker, strips them, and writes them with a manifest of hashes and the
+# script that runs them. A Windows runner compiling for itself would be a
+# second compiler, and its verdict would be about a different binary from the
+# one the Linux rows checked. The `ci` workflow compiles the same executables
+# with the same commands, so a branch learns there that they stopped
+# compiling; only this workflow can say that they pass.
+#
+# **Two jobs, and the second needs no checkout.** `windows-build` runs on the
+# `nix` runner after the same checkout step ci.yml uses, and uploads the
+# directory as one artifact. `windows-run` fetches it on the Windows runner
+# and runs `run.ps1` from inside it, which verifies every file's sha256
+# against the manifest and runs each executable with a timeout, stopping at
+# the first non-zero exit with the executable named. Everything the Windows
+# side executes arrives in the artifact, the runner script included, so the
+# Windows machine never holds the tree.
+#
+# **On pushes to every branch**, because the fork's branches are few and a
+# repair branch touching the Windows adapter is exactly where this answer is
+# owed. Not on pull requests: from this repository they are the same commits
+# as a branch push already ran, and the one Windows runner is shared with
+# other projects.
+#
+# **The Windows runner, as far as this file relies on it** - all of it the
+# toolkit's measured record of the same runner, whose workflow this one
+# follows:
+#
+# - Its one label is `windows`. A `[self-hosted, Windows]` pair is GitHub's
+#   convention and no runner on this forge carries it, so a job asking for it
+#   waits forever.
+# - It runs jobs in an interactive, logged-on session (session 1, at an
+#   autologon) rather than as a service in session 0, where `CreateWindowEx`
+#   fails. The adapter's tests create windows and take the focus, so they
+#   need that session's desktop to be the one on screen; the first step
+#   prints the session, whether the lock screen is up, and whether this
+#   session's desktop is the input desktop, so every log answers that for its
+#   own run.
+# - Steps run in Windows PowerShell 5.1 through the runner's own `powershell`
+#   shell, and never a custom `shell:` string. forgejo-runner in host mode
+#   writes a step to a file named for the step and gives it an extension only
+#   for a shell it knows by name; a custom string gets a file with no
+#   extension, which Windows hands to the file association, and PowerShell
+#   returns 0 at once having run nothing - every step green in under a
+#   second. The execution policy is lifted for this job's processes alone by
+#   `PSExecutionPolicyPreference`, which outranks the machine's and the
+#   user's settings.
+# - **The last step proves the bundle ran.** In cmd rather than PowerShell,
+#   so one shell failing silently cannot also make it pass, it fails unless
+#   `run.ps1` wrote down that it ran every run the manifest names, that there
+#   was at least one, and that the bundle is this commit's.
+#
+# **The artifact goes up through the action and comes down through the
+# forge's own URL.** `actions/upload-artifact@v3` is a JavaScript action, so
+# the `nix` runner, which has no `node` by default, installs the flake's own
+# nixpkgs' `nodejs_22` into its profile when `node` is missing; v3 because the
+# forge serves v3's artifact backend and not v4's. On the Windows side the
+# forge serves every artifact of a run as a zip at
+# `<server>/<owner>/<repo>/actions/runs/<run id>/artifacts/<name>` - the run's
+# database id, `github.run_id` - which one `Invoke-WebRequest` fetches
+# anonymously, because this repository is public on its forge. That needs
+# no `node` on the Windows runner,
+# where `actions/download-artifact` would.
+#
+# Flakes are switched on for the `nix` job's own calls through `NIX_CONFIG`,
+# never by writing the runner's /etc/nix/nix.conf, and no third-party Nix
+# action is used. Nothing caches `target/`, so the cross build is cold every
+# run; the runners' shared store keeps the toolchain and the mingw closure.
+
+name: windows
+
+on:
+  push:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-build:
+    runs-on: nix
+    env:
+      NIX_CONFIG: "experimental-features = nix-command flakes"
+    timeout-minutes: 45
+    steps:
+      - name: checkout
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          server="${GITHUB_SERVER_URL#http*://}"
+          git init -q
+          git remote add origin "https://x-access-token:$TOKEN@$server/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: bundle (cross-built for x86_64-pc-windows-gnu on the MSRV, stripped, hashed)
+        run: |
+          rm -rf windows-bundle
+          nix run .#windows-bundle -- windows-bundle
+
+      - name: node, for the artifact action
+        run: |
+          command -v node || nix profile install --inputs-from . nixpkgs#nodejs_22
+          node --version
+
+      - uses: actions/upload-artifact@v3
+        with:
+          name: windows-bundle
+          path: windows-bundle
+          retention-days: 14
+
+  windows-run:
+    runs-on: windows
+    needs: windows-build
+    # Four test executables at a 300 s ceiling each, and the fetch.
+    timeout-minutes: 30
+    env:
+      PSExecutionPolicyPreference: Bypass
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: the machine
+        run: |
+          $ErrorActionPreference = "Stop"
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host ("windows: {0} {1} (build {2})" -f $os.Caption, $os.OSArchitecture, $os.BuildNumber)
+          Write-Host ("session: {0}, user {1}, interactive {2}" -f `
+            (Get-Process -Id $PID).SessionId, [Environment]::UserName, [Environment]::UserInteractive)
+          # LogonUI draws the lock and sign-in screens; one in this job's own
+          # session means this session's desktop is not the one on screen.
+          $session = (Get-Process -Id $PID).SessionId
+          $locked = Get-Process -Name LogonUI -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -eq $session }
+          if ($locked) {
+            Write-Host "LogonUI: running - the lock or sign-in screen is up"
+          } else {
+            Write-Host "LogonUI: not running"
+          }
+          Write-Host ("powershell: {0}" -f $PSVersionTable.PSVersion)
+          # Whether this session's desktop is the one taking input, and what
+          # has the foreground: the adapter's focus tests read focus changes
+          # through UI Automation, which a desktop behind a lock does not have.
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class MachineDesk {
+              [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+              [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desk);
+              [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int most);
+          }
+          "@
+          $desk = [MachineDesk]::OpenInputDesktop(0, $false, 0x0100)
+          if ($desk -eq [IntPtr]::Zero) {
+            Write-Host ("input desktop: not this session's (OpenInputDesktop failed, error {0})" -f [Runtime.InteropServices.Marshal]::GetLastWin32Error())
+          } else {
+            Write-Host "input desktop: opened"
+            [void][MachineDesk]::CloseDesktop($desk)
+          }
+          $title = New-Object System.Text.StringBuilder 256
+          $front = [MachineDesk]::GetForegroundWindow()
+          [void][MachineDesk]::GetWindowText($front, $title, $title.Capacity)
+          Write-Host ("foreground: 0x{0:x} {1}" -f $front.ToInt64(), $title)
+
+      - name: fetch the bundle
+        run: |
+          $ErrorActionPreference = "Stop"
+          # 5.1 redraws Invoke-WebRequest's progress bar per chunk, which slows
+          # a download severalfold.
+          $ProgressPreference = "SilentlyContinue"
+          # The forge's application URL may carry a trailing slash.
+          $server = "${{ github.server_url }}".TrimEnd("/")
+          $url = "$server/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/windows-bundle"
+          foreach ($stale in @("windows-bundle", "windows-bundle.zip")) {
+            if (Test-Path -LiteralPath $stale) {
+              Remove-Item -Recurse -Force -LiteralPath $stale
+            }
+          }
+          $attempt = 0
+          while ($true) {
+            $attempt += 1
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile windows-bundle.zip
+              break
+            } catch {
+              if ($attempt -ge 3) {
+                throw "the bundle could not be fetched from $url after $attempt attempts: $($_.Exception.Message)"
+              }
+              Write-Host "attempt $attempt failed: $($_.Exception.Message)"
+              Start-Sleep -Seconds 10
+            }
+          }
+          Write-Host ("fetched {0} bytes from {1}" -f (Get-Item windows-bundle.zip).Length, $url)
+          Expand-Archive -LiteralPath windows-bundle.zip -DestinationPath windows-bundle
+          Remove-Item -LiteralPath windows-bundle.zip
+          # Whether the zip's entries sit at its root or under a folder is the
+          # upload action's choice, so the script is found rather than assumed
+          # and its folder's contents moved to the root the next step runs from.
+          $found = @(Get-ChildItem -Recurse -File -Filter run.ps1 -LiteralPath windows-bundle)
+          if ($found.Count -ne 1) {
+            Get-ChildItem -Recurse -LiteralPath windows-bundle | ForEach-Object { Write-Host $_.FullName }
+            throw "the bundle holds $($found.Count) copies of run.ps1, not one"
+          }
+          $root = (Resolve-Path -LiteralPath windows-bundle).Path
+          if ($found[0].DirectoryName -ne $root) {
+            Get-ChildItem -LiteralPath $found[0].DirectoryName | Move-Item -Destination $root
+            Remove-Item -LiteralPath $found[0].DirectoryName
+          }
+
+      - name: run the bundle
+        run: |
+          $ErrorActionPreference = "Stop"
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows-bundle\run.ps1
+          exit $LASTEXITCODE
+
+      # In cmd, a different shell from the one that ran the bundle, so that one
+      # shell failing to run anything cannot also make this step pass: it
+      # fails unless run.ps1 left its count, that count is every run the
+      # manifest names, there was at least one, and the bundle is this
+      # commit's. The file is deleted once read.
+      - name: every run ran
+        shell: cmd
+        run: |
+          if not exist windows-bundle\ran.txt (
+            echo windows-bundle\ran.txt is missing: run.ps1 never finished, so nothing says a run happened
+            exit /b 1
+          )
+          for /f "usebackq tokens=1-3" %%a in ("windows-bundle\ran.txt") do (
+            set ran=%%a
+            set of=%%b
+            set commit=%%c
+          )
+          del windows-bundle\ran.txt
+          echo ran %ran% of %of% runs from commit %commit%, expecting commit ${{ github.sha }}
+          if "%of%"=="0" exit /b 1
+          if not "%ran%"=="%of%" exit /b 1
+          if not "%commit%"=="${{ github.sha }}" exit /b 1
