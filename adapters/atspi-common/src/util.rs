@@ -132,3 +132,167 @@ pub(crate) fn atspi_scroll_type_to_scroll_hint(scroll_type: ScrollType) -> Optio
         ScrollType::Anywhere => None,
     }
 }
+
+/// Spells a node's keyboard shortcut as the key binding of an AT-SPI action.
+///
+/// `Node::keyboard_shortcut` carries the `aria-keyshortcuts` grammar:
+/// alternatives separated by spaces, each one a run of modifiers and then one
+/// key, joined by `+`, every name a DOM `KeyboardEvent.key` value
+/// (`Control+Shift+T`, `Alt+ArrowDown`, `Delete`). An action's key binding is
+/// instead the string GTK 3 published through `AtkAction` and Orca still
+/// parses: three fields separated by `;` - the mnemonic, the full menu path
+/// and the accelerator - with the accelerator in `gtk_accelerator_parse`
+/// syntax. The shortcut goes in the third field and the first two are left
+/// empty, so `Control+Shift+T` becomes `;;<Control><Shift>T`.
+///
+/// The empty fields are what keep the binding honest. Orca reads a binding
+/// with no `;` as a mnemonic whenever it lacks a Control modifier, so a bare
+/// `Delete` would be announced as the item's mnemonic; in the third field it
+/// is announced as its shortcut. Letters are written upper-case, which
+/// `gtk_accelerator_parse` folds, because Orca matches the last key pressed
+/// against a binding by its upper-cased key name.
+///
+/// Only the first alternative is spelled, as a GTK accelerator holds one.
+/// Returns `None` when that alternative names a modifier or key with no GTK
+/// accelerator spelling (`AltGraph`, a non-ASCII character), rather than
+/// publish a binding no client could parse; the untranslated value remains
+/// available as the `keyshortcuts` object attribute.
+pub(crate) fn key_binding_from_keyboard_shortcut(shortcut: &str) -> Option<String> {
+    let shortcut = shortcut.split_ascii_whitespace().next()?;
+    let mut names = shortcut.split('+');
+    let key = names.next_back()?;
+    let mut accelerator = String::new();
+    for modifier in names {
+        accelerator.push_str(match modifier {
+            "Control" => "<Control>",
+            "Shift" => "<Shift>",
+            "Alt" => "<Alt>",
+            // The DOM reports the Super key of a Linux keyboard as `Meta`,
+            // and as `OS` in older browsers.
+            "Meta" | "OS" => "<Super>",
+            _ => return None,
+        });
+    }
+    accelerator.push_str(&keysym_name_from_key_value(key)?);
+    Some(format!(";;{accelerator}"))
+}
+
+/// The X keysym name GTK accelerators use for a DOM `KeyboardEvent.key`
+/// value, or `None` for a key this translation does not know.
+fn keysym_name_from_key_value(key: &str) -> Option<String> {
+    let mut chars = key.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_alphanumeric() {
+            return Some(c.to_ascii_uppercase().to_string());
+        }
+        let name = match c {
+            '!' => "exclam",
+            '"' => "quotedbl",
+            '#' => "numbersign",
+            '$' => "dollar",
+            '%' => "percent",
+            '&' => "ampersand",
+            '\'' => "apostrophe",
+            '(' => "parenleft",
+            ')' => "parenright",
+            '*' => "asterisk",
+            ',' => "comma",
+            '-' => "minus",
+            '.' => "period",
+            '/' => "slash",
+            ':' => "colon",
+            ';' => "semicolon",
+            '<' => "less",
+            '=' => "equal",
+            '>' => "greater",
+            '?' => "question",
+            '@' => "at",
+            '[' => "bracketleft",
+            '\\' => "backslash",
+            ']' => "bracketright",
+            '^' => "asciicircum",
+            '_' => "underscore",
+            '`' => "grave",
+            '{' => "braceleft",
+            '|' => "bar",
+            '}' => "braceright",
+            '~' => "asciitilde",
+            _ => return None,
+        };
+        return Some(name.into());
+    }
+    if let Some(number) = key.strip_prefix('F') {
+        if !number.is_empty() && number.len() <= 2 && number.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(key.into());
+        }
+    }
+    let name = match key {
+        // ARIA spells these two by name, since a literal space separates
+        // alternatives and a literal `+` separates keys.
+        "Space" => "space",
+        "Plus" => "plus",
+        "Enter" => "Return",
+        "Tab" => "Tab",
+        "Backspace" => "BackSpace",
+        "Delete" => "Delete",
+        "Escape" => "Escape",
+        "Insert" => "Insert",
+        "Home" => "Home",
+        "End" => "End",
+        "PageUp" => "Page_Up",
+        "PageDown" => "Page_Down",
+        "ArrowUp" => "Up",
+        "ArrowDown" => "Down",
+        "ArrowLeft" => "Left",
+        "ArrowRight" => "Right",
+        "ContextMenu" => "Menu",
+        "Pause" => "Pause",
+        "PrintScreen" => "Print",
+        "ScrollLock" => "Scroll_Lock",
+        "Help" => "Help",
+        _ => return None,
+    };
+    Some(name.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_binding_from_keyboard_shortcut as binding;
+
+    #[test]
+    fn modifiers_and_a_letter() {
+        assert_eq!(binding("Control+D").as_deref(), Some(";;<Control>D"));
+        assert_eq!(
+            binding("Control+Shift+t").as_deref(),
+            Some(";;<Control><Shift>T")
+        );
+        assert_eq!(binding("Meta+K").as_deref(), Some(";;<Super>K"));
+    }
+
+    #[test]
+    fn named_keys_take_their_keysym_names() {
+        assert_eq!(binding("Delete").as_deref(), Some(";;Delete"));
+        assert_eq!(binding("Alt+ArrowDown").as_deref(), Some(";;<Alt>Down"));
+        assert_eq!(binding("PageDown").as_deref(), Some(";;Page_Down"));
+        assert_eq!(binding("Shift+Space").as_deref(), Some(";;<Shift>space"));
+        assert_eq!(binding("Control+Plus").as_deref(), Some(";;<Control>plus"));
+        assert_eq!(binding("F5").as_deref(), Some(";;F5"));
+        assert_eq!(binding("Control+.").as_deref(), Some(";;<Control>period"));
+        assert_eq!(binding("Enter").as_deref(), Some(";;Return"));
+    }
+
+    #[test]
+    fn only_the_first_alternative_is_spelled() {
+        assert_eq!(binding("Control+Z Meta+Z").as_deref(), Some(";;<Control>Z"));
+    }
+
+    #[test]
+    fn untranslatable_shortcuts_publish_nothing() {
+        assert_eq!(binding(""), None);
+        assert_eq!(binding("AltGraph+E"), None);
+        assert_eq!(binding("Control+\u{e9}"), None);
+        assert_eq!(binding("Control+Unidentified"), None);
+        assert_eq!(binding("Control+"), None);
+        assert_eq!(binding("Fn"), None);
+    }
+}

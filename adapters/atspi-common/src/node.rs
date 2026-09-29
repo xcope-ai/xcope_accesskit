@@ -414,6 +414,10 @@ impl NodeWrapper<'_> {
         self.0.braille_role_description()
     }
 
+    fn keyboard_shortcut(&self) -> Option<&str> {
+        self.0.data().keyboard_shortcut()
+    }
+
     fn attributes(&self) -> HashMap<&'static str, String> {
         let mut attributes = HashMap::new();
         if let Some(placeholder) = self.placeholder() {
@@ -433,6 +437,13 @@ impl NodeWrapper<'_> {
         }
         if let Some(role_description) = self.braille_role_description() {
             attributes.insert("brailleroledescription", role_description.to_string());
+        }
+        // The shortcut is published as written, in the `aria-keyshortcuts`
+        // grammar, as the `keyshortcuts` attribute: where Chromium's
+        // `ComputeAttributes` puts `aria-keyshortcuts`, and where Orca looks
+        // for a shortcut before it reads any action's key binding.
+        if let Some(shortcut) = self.keyboard_shortcut() {
+            attributes.insert("keyshortcuts", shortcut.to_string());
         }
 
         attributes
@@ -535,6 +546,18 @@ impl NodeWrapper<'_> {
         } else {
             ""
         })
+    }
+
+    /// The key binding of the action at `index`. Only the default action,
+    /// at index 0, carries one, as in Chromium's `atk_action::GetKeybinding`:
+    /// the node's keyboard shortcut performs its default action.
+    fn get_action_key_binding(&self, index: i32) -> String {
+        if index != 0 || !self.0.is_clickable(&filter) {
+            return String::new();
+        }
+        self.keyboard_shortcut()
+            .and_then(key_binding_from_keyboard_shortcut)
+            .unwrap_or_default()
     }
 
     fn raw_bounds_and_transform(&self) -> (Option<Rect>, Affine) {
@@ -1101,6 +1124,13 @@ impl PlatformNode {
         })
     }
 
+    pub fn action_key_binding(&self, index: i32) -> Result<String> {
+        self.resolve(|node| {
+            let wrapper = NodeWrapper(&node);
+            Ok(wrapper.get_action_key_binding(index))
+        })
+    }
+
     pub fn actions(&self) -> Result<Vec<AtspiAction>> {
         self.resolve(|node| {
             let wrapper = NodeWrapper(&node);
@@ -1110,7 +1140,7 @@ impl PlatformNode {
                 actions.push(AtspiAction {
                     localized_name: wrapper.get_action_name(i as i32),
                     description: "".into(),
-                    key_binding: "".into(),
+                    key_binding: wrapper.get_action_key_binding(i as i32),
                 });
             }
             Ok(actions)
@@ -2062,4 +2092,98 @@ pub struct CacheNode {
     pub description: String,
     pub role: AtspiRole,
     pub states: StateSet,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlatformNode;
+    use crate::{Adapter, AdapterCallback, AppContext, Event, WindowBounds};
+    use accesskit::{
+        ActionHandler, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+    };
+    use accesskit_consumer::FullNodeId;
+    use atspi_common::InterfaceSet;
+
+    struct NoOpCallback;
+
+    impl AdapterCallback for NoOpCallback {
+        fn register_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
+        fn unregister_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
+        fn emit_event(&self, _: &Adapter, _: Event) {}
+    }
+
+    struct NoOpActionHandler;
+
+    impl ActionHandler for NoOpActionHandler {
+        fn do_action(&mut self, _: ActionRequest) {}
+    }
+
+    /// A window holding one node under test, as an application publishes it.
+    struct Harness {
+        adapter: Adapter,
+    }
+
+    impl Harness {
+        fn new(node: Node) -> Self {
+            let mut window = Node::new(Role::Window);
+            window.set_children(vec![NodeId(1)]);
+            let adapter = Adapter::new(
+                &AppContext::new(None),
+                NoOpCallback,
+                TreeUpdate {
+                    nodes: vec![(NodeId(0), window), (NodeId(1), node)],
+                    tree: Some(TreeInfo::new(NodeId(0))),
+                    tree_id: TreeId::ROOT,
+                    focus: NodeId(0),
+                },
+                true,
+                WindowBounds::default(),
+                NoOpActionHandler,
+            );
+            Self { adapter }
+        }
+
+        fn node(&self) -> PlatformNode {
+            let root = self.adapter.platform_node(self.adapter.root_id());
+            let id = root.child_at_index(0).unwrap().unwrap();
+            self.adapter.platform_node(id)
+        }
+    }
+
+    fn button(shortcut: Option<&str>) -> Node {
+        let mut node = Node::new(Role::Button);
+        node.set_label("Duplicate");
+        node.add_action(accesskit::Action::Click);
+        if let Some(shortcut) = shortcut {
+            node.set_keyboard_shortcut(shortcut);
+        }
+        node
+    }
+
+    #[test]
+    fn keyboard_shortcut_is_the_default_actions_key_binding() {
+        let harness = Harness::new(button(Some("Control+D")));
+        let node = harness.node();
+        let actions = node.actions().unwrap();
+        assert_eq!(actions[0].key_binding, ";;<Control>D");
+        assert_eq!(node.action_key_binding(0).unwrap(), ";;<Control>D");
+    }
+
+    #[test]
+    fn keyboard_shortcut_is_published_verbatim_as_keyshortcuts() {
+        let harness = Harness::new(button(Some("Control+Shift+T Alt+ArrowDown")));
+        let attributes = harness.node().attributes().unwrap();
+        assert_eq!(
+            attributes.get("keyshortcuts").map(String::as_str),
+            Some("Control+Shift+T Alt+ArrowDown")
+        );
+    }
+
+    #[test]
+    fn no_keyboard_shortcut_means_no_key_binding() {
+        let harness = Harness::new(button(None));
+        let node = harness.node();
+        assert_eq!(node.actions().unwrap()[0].key_binding, "");
+        assert!(!node.attributes().unwrap().contains_key("keyshortcuts"));
+    }
 }

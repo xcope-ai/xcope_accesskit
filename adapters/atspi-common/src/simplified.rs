@@ -168,6 +168,13 @@ impl Accessible {
         }
     }
 
+    pub fn action_key_binding(&self, index: i32) -> Result<String> {
+        match self {
+            Self::Node(node) => node.action_key_binding(index),
+            Self::Root(_) => Err(Error::UnsupportedInterface),
+        }
+    }
+
     pub fn do_action(&self, index: i32) -> Result<bool> {
         match self {
             Self::Node(node) => node.do_action(index),
