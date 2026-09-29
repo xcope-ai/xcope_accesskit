@@ -10,7 +10,7 @@
 
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, HasPopup, Live, NodeId, Orientation, Point, Rect,
-    Role, Toggled, TreeId,
+    Role, ScrollUnit, Toggled, TreeId,
 };
 use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree, TreeState};
 use atspi_common::{
@@ -477,7 +477,7 @@ impl NodeWrapper<'_> {
     }
 
     fn supports_action(&self) -> bool {
-        self.0.is_clickable(&filter)
+        !self.actions().is_empty()
     }
 
     fn supports_component(&self) -> bool {
@@ -556,26 +556,72 @@ impl NodeWrapper<'_> {
         }
     }
 
+    /// The actions offered through the Action interface, with the names
+    /// they are offered under, in the order Chromium's
+    /// `AXPlatformNodeDelegate::GetSupportedActions` lists them: the default
+    /// action first, then `showContextMenu`, then the rest in the order of
+    /// Chromium's `ax::mojom::Action` enum, named as its `ToString` names them.
+    ///
+    /// Chromium offers decrement, increment and the scrolls after the default
+    /// action. Expand and collapse are offered here too, because AT-SPI has no
+    /// other way to reach them, unlike focus and scrolling into view, which
+    /// Chromium leaves to `Component.GrabFocus` and `Component.ScrollTo` and
+    /// so does this adapter.
+    ///
+    /// A disabled node keeps its default action listed when its role has one
+    /// (see `has_default_click`), even though an application commonly stops
+    /// declaring the click while the control is disabled: Chromium's list
+    /// does not consult the disabled state, and GTK 3's `AtkAction`
+    /// implementations keep the action listed and answer FALSE when it is
+    /// performed on an insensitive widget, so a reader can still say what
+    /// the control would do. `PlatformNode::do_action` refuses it as GTK does.
+    fn actions(&self) -> Vec<(&'static str, Action)> {
+        const LISTED_AFTER_THE_DEFAULT: [(&str, Action); 9] = [
+            ("showContextMenu", Action::ShowContextMenu),
+            ("collapse", Action::Collapse),
+            ("decrement", Action::Decrement),
+            ("expand", Action::Expand),
+            ("increment", Action::Increment),
+            ("scrollDown", Action::ScrollDown),
+            ("scrollLeft", Action::ScrollLeft),
+            ("scrollRight", Action::ScrollRight),
+            ("scrollUp", Action::ScrollUp),
+        ];
+        let node = self.0;
+        let mut actions = Vec::new();
+        if node.is_clickable(&filter) || (node.is_disabled() && has_default_click(node.role())) {
+            actions.push(("click", Action::Click));
+        }
+        for (name, action) in LISTED_AFTER_THE_DEFAULT {
+            if node.supports_action(action, &filter) {
+                actions.push((name, action));
+            }
+        }
+        actions
+    }
+
+    fn action_at(&self, index: i32) -> Option<Action> {
+        let index = usize::try_from(index).ok()?;
+        self.actions().get(index).map(|(_, action)| *action)
+    }
+
     fn n_actions(&self) -> i32 {
-        if self.0.is_clickable(&filter) { 1 } else { 0 }
+        self.actions().len().try_into().unwrap_or(i32::MAX)
     }
 
     fn get_action_name(&self, index: i32) -> String {
-        if index != 0 {
-            return String::new();
-        }
-        String::from(if self.0.is_clickable(&filter) {
-            "click"
-        } else {
-            ""
-        })
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.actions().get(index).map(|(name, _)| *name))
+            .unwrap_or_default()
+            .into()
     }
 
     /// The key binding of the action at `index`. Only the default action,
     /// at index 0, carries one, as in Chromium's `atk_action::GetKeybinding`:
     /// the node's keyboard shortcut performs its default action.
     fn get_action_key_binding(&self, index: i32) -> String {
-        if index != 0 || !self.0.is_clickable(&filter) {
+        if index != 0 || self.action_at(0) != Some(Action::Click) {
             return String::new();
         }
         self.keyboard_shortcut()
@@ -749,6 +795,38 @@ impl NodeWrapper<'_> {
             }
         }
     }
+}
+
+/// Whether a node of this role is activated by a click, so that it keeps a
+/// default action while disabled. These are the roles of Chromium's
+/// `ui::IsClickable` less the text-entry roles, the list box and the spin
+/// button: a click on those only moves focus, so an AccessKit application
+/// rarely declares one, and listing it only while disabled would offer an
+/// action the enabled control does not.
+fn has_default_click(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::DefaultButton
+            | Role::CheckBox
+            | Role::ColorWell
+            | Role::ComboBox
+            | Role::DisclosureTriangle
+            | Role::DocBackLink
+            | Role::DocBiblioRef
+            | Role::DocGlossRef
+            | Role::DocNoteRef
+            | Role::Link
+            | Role::ListBoxOption
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::MenuListOption
+            | Role::PdfActionableHighlight
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Tab
+    )
 }
 
 #[derive(Clone)]
@@ -1157,28 +1235,48 @@ impl PlatformNode {
     pub fn actions(&self) -> Result<Vec<AtspiAction>> {
         self.resolve(|node| {
             let wrapper = NodeWrapper(&node);
-            let n_actions = wrapper.n_actions() as usize;
-            let mut actions = Vec::with_capacity(n_actions);
-            for i in 0..n_actions {
-                actions.push(AtspiAction {
-                    localized_name: wrapper.get_action_name(i as i32),
+            let actions = wrapper
+                .actions()
+                .into_iter()
+                .enumerate()
+                .map(|(index, (name, _))| AtspiAction {
+                    localized_name: name.into(),
                     description: "".into(),
-                    key_binding: wrapper.get_action_key_binding(i as i32),
-                });
-            }
+                    key_binding: wrapper.get_action_key_binding(index as i32),
+                })
+                .collect();
             Ok(actions)
         })
     }
 
+    /// Performs the action at `index`, answering whether it was sent to the
+    /// application. An index past the list is refused, and so is every
+    /// action of a disabled node, as GTK 3's `AtkAction` implementations
+    /// refuse an insensitive widget's and as the Windows adapter answers
+    /// `UIA_E_ELEMENTNOTENABLED`.
     pub fn do_action(&self, index: i32) -> Result<bool> {
-        if index != 0 {
+        let action = self.resolve(|node| {
+            if node.is_disabled() {
+                return Ok(None);
+            }
+            Ok(NodeWrapper(&node).action_at(index))
+        })?;
+        let Some(action) = action else {
             return Ok(false);
-        }
+        };
+        // A scroll action names no distance, so it scrolls by a page, as the
+        // Android adapter's scroll actions do.
+        let data = match action {
+            Action::ScrollDown | Action::ScrollLeft | Action::ScrollRight | Action::ScrollUp => {
+                Some(ActionData::ScrollUnit(ScrollUnit::Page))
+            }
+            _ => None,
+        };
         self.do_action_internal(self.id, |_, _, target_node, target_tree| ActionRequest {
-            action: Action::Click,
+            action,
             target_tree,
             target_node,
-            data: None,
+            data,
         })?;
         Ok(true)
     }
@@ -2122,10 +2220,11 @@ mod tests {
     use super::{NodeIdOrRoot, PlatformNode};
     use crate::{Adapter, AdapterCallback, AppContext, Event, ObjectEvent, State, WindowBounds};
     use accesskit::{
-        ActionHandler, ActionRequest, HasPopup, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+        Action, ActionData, ActionHandler, ActionRequest, HasPopup, Node, NodeId, Role, ScrollUnit,
+        TreeId, TreeInfo, TreeUpdate,
     };
     use accesskit_consumer::FullNodeId;
-    use atspi_common::InterfaceSet;
+    use atspi_common::{Interface, InterfaceSet};
     use std::sync::{Arc, Mutex};
 
     type States = Arc<Mutex<Vec<(State, bool)>>>;
@@ -2148,21 +2247,28 @@ mod tests {
         }
     }
 
-    struct NoOpActionHandler;
+    type Requests = Arc<Mutex<Vec<ActionRequest>>>;
 
-    impl ActionHandler for NoOpActionHandler {
-        fn do_action(&mut self, _: ActionRequest) {}
+    /// Keeps the requests the adapter forwards to the application.
+    struct RequestRecorder(Requests);
+
+    impl ActionHandler for RequestRecorder {
+        fn do_action(&mut self, request: ActionRequest) {
+            self.0.lock().unwrap().push(request);
+        }
     }
 
     /// A window holding one node under test, as an application publishes it.
     struct Harness {
         adapter: Adapter,
         states: States,
+        requests: Requests,
     }
 
     impl Harness {
         fn new(node: Node) -> Self {
             let states = States::default();
+            let requests = Requests::default();
             let mut window = Node::new(Role::Window);
             window.set_children(vec![NodeId(1)]);
             let adapter = Adapter::new(
@@ -2176,9 +2282,13 @@ mod tests {
                 },
                 true,
                 WindowBounds::default(),
-                NoOpActionHandler,
+                RequestRecorder(requests.clone()),
             );
-            Self { adapter, states }
+            Self {
+                adapter,
+                states,
+                requests,
+            }
         }
 
         fn node(&self) -> PlatformNode {
@@ -2199,12 +2309,35 @@ mod tests {
             });
             std::mem::take(&mut self.states.lock().unwrap())
         }
+
+        /// The name of every action the node under test offers, in order.
+        fn action_names(&self) -> Vec<String> {
+            let node = self.node();
+            (0..node.n_actions().unwrap())
+                .map(|index| node.action_name(index).unwrap())
+                .collect()
+        }
+
+        /// Performs the action at `index`, returning what the adapter
+        /// answered and the requests it forwarded to the application.
+        fn perform(&self, index: i32) -> (bool, Vec<(Action, Option<ActionData>)>) {
+            let performed = self.node().do_action(index).unwrap();
+            let requests = std::mem::take(&mut *self.requests.lock().unwrap());
+            let requests = requests
+                .into_iter()
+                .map(|request| {
+                    assert_eq!(request.target_node, NodeId(1));
+                    (request.action, request.data)
+                })
+                .collect();
+            (performed, requests)
+        }
     }
 
     fn button(shortcut: Option<&str>) -> Node {
         let mut node = Node::new(Role::Button);
         node.set_label("Duplicate");
-        node.add_action(accesskit::Action::Click);
+        node.add_action(Action::Click);
         if let Some(shortcut) = shortcut {
             node.set_keyboard_shortcut(shortcut);
         }
@@ -2241,7 +2374,7 @@ mod tests {
     fn combo_box(expanded: Option<bool>, popup: Option<HasPopup>) -> Node {
         let mut node = Node::new(Role::ComboBox);
         node.set_label("Font");
-        node.add_action(accesskit::Action::Click);
+        node.add_action(Action::Click);
         if let Some(expanded) = expanded {
             node.set_expanded(expanded);
         }
@@ -2309,5 +2442,151 @@ mod tests {
         let changes = harness.update(combo_box(Some(false), Some(HasPopup::Dialog)));
         assert!(changes.contains(&(State::HasPopup, true)));
         assert!(changes.contains(&(State::Expandable, true)));
+    }
+
+    fn node_with(role: Role, actions: &[Action]) -> Node {
+        let mut node = Node::new(role);
+        node.set_label("Subject");
+        for action in actions {
+            node.add_action(*action);
+        }
+        node
+    }
+
+    fn disabled(mut node: Node) -> Node {
+        node.set_disabled();
+        node
+    }
+
+    #[test]
+    fn a_clickable_node_offers_click() {
+        let harness = Harness::new(node_with(Role::Button, &[Action::Click]));
+        assert_eq!(harness.action_names(), ["click"]);
+        assert_eq!(harness.perform(0), (true, vec![(Action::Click, None)]));
+    }
+
+    #[test]
+    fn actions_follow_the_default_one_in_chromiums_order() {
+        let harness = Harness::new(node_with(
+            Role::ComboBox,
+            &[
+                Action::Expand,
+                Action::ShowContextMenu,
+                Action::Click,
+                Action::Focus,
+                Action::ScrollIntoView,
+            ],
+        ));
+        assert_eq!(
+            harness.action_names(),
+            ["click", "showContextMenu", "expand"]
+        );
+        assert_eq!(harness.perform(2), (true, vec![(Action::Expand, None)]));
+        assert_eq!(
+            harness.perform(1),
+            (true, vec![(Action::ShowContextMenu, None)])
+        );
+    }
+
+    #[test]
+    fn a_range_control_offers_decrement_and_increment() {
+        let harness = Harness::new(node_with(
+            Role::Slider,
+            &[
+                Action::Increment,
+                Action::Decrement,
+                Action::SetValue,
+                Action::Focus,
+            ],
+        ));
+        assert_eq!(harness.action_names(), ["decrement", "increment"]);
+        assert_eq!(harness.perform(1), (true, vec![(Action::Increment, None)]));
+    }
+
+    #[test]
+    fn an_expanded_node_offers_collapse() {
+        let harness = Harness::new(node_with(Role::TreeItem, &[Action::Collapse]));
+        assert_eq!(harness.action_names(), ["collapse"]);
+        assert_eq!(harness.perform(0), (true, vec![(Action::Collapse, None)]));
+    }
+
+    #[test]
+    fn a_scroll_region_offers_its_scroll_directions_by_the_page() {
+        let harness = Harness::new(node_with(
+            Role::ScrollView,
+            &[Action::ScrollUp, Action::ScrollDown],
+        ));
+        assert!(
+            harness
+                .node()
+                .interfaces()
+                .unwrap()
+                .contains(Interface::Action)
+        );
+        assert_eq!(harness.action_names(), ["scrollDown", "scrollUp"]);
+        assert_eq!(
+            harness.perform(0),
+            (
+                true,
+                vec![(
+                    Action::ScrollDown,
+                    Some(ActionData::ScrollUnit(ScrollUnit::Page))
+                )]
+            )
+        );
+    }
+
+    #[test]
+    fn an_index_past_the_list_is_refused() {
+        let harness = Harness::new(node_with(Role::Button, &[Action::Click]));
+        assert_eq!(harness.perform(1), (false, vec![]));
+        assert_eq!(harness.perform(-1), (false, vec![]));
+        assert_eq!(harness.node().action_name(1).unwrap(), "");
+    }
+
+    #[test]
+    fn a_node_offering_nothing_has_no_action_interface() {
+        let harness = Harness::new(node_with(Role::Label, &[Action::Focus]));
+        assert_eq!(harness.action_names(), Vec::<String>::new());
+        assert!(
+            !harness
+                .node()
+                .interfaces()
+                .unwrap()
+                .contains(Interface::Action)
+        );
+        assert_eq!(harness.perform(0), (false, vec![]));
+    }
+
+    #[test]
+    fn a_disabled_menu_item_keeps_its_default_action_and_refuses_it() {
+        let mut item = disabled(node_with(Role::MenuItem, &[]));
+        item.set_keyboard_shortcut("Control+D");
+        let harness = Harness::new(item);
+        let node = harness.node();
+        assert!(node.interfaces().unwrap().contains(Interface::Action));
+        assert_eq!(harness.action_names(), ["click"]);
+        assert_eq!(node.action_key_binding(0).unwrap(), ";;<Control>D");
+        assert_eq!(harness.perform(0), (false, vec![]));
+    }
+
+    #[test]
+    fn a_disabled_node_refuses_even_a_declared_action() {
+        let harness = Harness::new(disabled(node_with(Role::Slider, &[Action::Increment])));
+        assert_eq!(harness.action_names(), ["increment"]);
+        assert_eq!(harness.perform(0), (false, vec![]));
+    }
+
+    #[test]
+    fn a_disabled_node_without_a_default_action_offers_none() {
+        let harness = Harness::new(disabled(node_with(Role::Label, &[])));
+        assert_eq!(harness.action_names(), Vec::<String>::new());
+        assert!(
+            !harness
+                .node()
+                .interfaces()
+                .unwrap()
+                .contains(Interface::Action)
+        );
     }
 }
