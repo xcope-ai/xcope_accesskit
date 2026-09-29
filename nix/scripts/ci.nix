@@ -200,31 +200,37 @@ pkgs.writeShellApplication {
     # ---- rustdoc, one row per platform ---------------------------------
 
     export RUSTDOCFLAGS="-D warnings"
+    # `--no-deps`: the rows document this repository's crates and nothing they
+    # depend on. Upstream's CI documented every dependency too, which was about
+    # nine minutes of an eighteen-minute `ci` run on the forge and checked
+    # nothing of ours: `-D warnings` can only fail on this repository's own
+    # docs, and a broken intra-doc link into a dependency still fails with it
+    # off.
 
     stage "doc (Linux and Android, host): common packages"
-    cargo doc --locked "''${common[@]}" --features winit/wayland-dlopen || fail "doc-host"
+    cargo doc --locked --no-deps "''${common[@]}" --features winit/wayland-dlopen || fail "doc-host"
 
     stage "doc (Linux): accesskit_unix, accesskit_atspi_common --all-features"
-    cargo doc --locked -p accesskit_unix || fail "doc-linux"
-    cargo doc --locked -p accesskit_atspi_common --all-features || fail "doc-linux"
+    cargo doc --locked --no-deps -p accesskit_unix || fail "doc-linux"
+    cargo doc --locked --no-deps -p accesskit_atspi_common --all-features || fail "doc-linux"
 
     stage "doc (Android, host): accesskit_android"
-    cargo doc --locked -p accesskit_android || fail "doc-android"
+    cargo doc --locked --no-deps -p accesskit_android || fail "doc-android"
 
     stage "doc (Windows, x86_64-pc-windows-gnu): common packages and accesskit_windows"
-    cargo doc --locked "''${common[@]}" --features winit/wayland-dlopen "''${windows[@]}" \
+    cargo doc --locked --no-deps "''${common[@]}" --features winit/wayland-dlopen "''${windows[@]}" \
       || fail "doc-windows"
-    cargo doc --locked -p accesskit_windows "''${windows[@]}" || fail "doc-windows"
+    cargo doc --locked --no-deps -p accesskit_windows "''${windows[@]}" || fail "doc-windows"
 
     stage "doc (macOS, aarch64-apple-darwin): common packages and accesskit_macos"
-    cargo doc --locked "''${common[@]}" --features winit/wayland-dlopen "''${macos[@]}" \
+    cargo doc --locked --no-deps "''${common[@]}" --features winit/wayland-dlopen "''${macos[@]}" \
       || fail "doc-macos"
-    cargo doc --locked -p accesskit_macos "''${macos[@]}" || fail "doc-macos"
+    cargo doc --locked --no-deps -p accesskit_macos "''${macos[@]}" || fail "doc-macos"
 
     stage "doc (iOS simulator, aarch64-apple-ios-sim): common packages and accesskit_ios"
-    cargo doc --locked "''${common[@]}" --features winit/wayland-dlopen "''${ios[@]}" \
+    cargo doc --locked --no-deps "''${common[@]}" --features winit/wayland-dlopen "''${ios[@]}" \
       || fail "doc-ios"
-    cargo doc --locked -p accesskit_ios "''${ios[@]}" || fail "doc-ios"
+    cargo doc --locked --no-deps -p accesskit_ios "''${ios[@]}" || fail "doc-ios"
 
     unset RUSTDOCFLAGS
 
