@@ -6,7 +6,6 @@
 mod context;
 mod filters;
 mod node;
-mod shortcut;
 mod text;
 mod util;
 mod window_handle;

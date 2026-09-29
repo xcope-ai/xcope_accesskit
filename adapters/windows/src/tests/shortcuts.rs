@@ -22,6 +22,14 @@ const WINDOW_ID: NodeId = NodeId(0);
 const WITH_SHORTCUT_ID: NodeId = NodeId(1);
 const WITHOUT_SHORTCUT_ID: NodeId = NodeId(2);
 
+/// The shortcut the initial tree gives the "Reopen" button, in the
+/// `aria-keyshortcuts` grammar rather than the Windows one (`Ctrl+Shift+T`).
+const INITIAL_SHORTCUT: &str = "Control+Shift+T";
+
+/// Two alternatives separated by a space, one with a modifier (`Meta`) that
+/// has a different Windows name (`Win`).
+const UPDATED_SHORTCUT: &str = "Control+K Meta+K";
+
 fn make_button(label: &str, shortcut: Option<&str>, access_key: Option<&str>) -> Node {
     let mut node = Node::new(Role::Button);
     node.set_label(label);
@@ -57,7 +65,7 @@ struct ShortcutsActivationHandler;
 
 impl ActivationHandler for ShortcutsActivationHandler {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        Some(tree("Control+Shift+T", "R"))
+        Some(tree(INITIAL_SHORTCUT, "R"))
     }
 }
 
@@ -78,8 +86,11 @@ fn find_button(
     panic!("no child named {name}");
 }
 
+/// `AcceleratorKey` carries the keyboard shortcut byte for byte, as Chromium,
+/// Firefox and the Core Accessibility API Mappings do for
+/// `aria-keyshortcuts`.
 #[test]
-fn keyboard_shortcut_is_the_accelerator_key_in_the_windows_spelling() -> Result<()> {
+fn keyboard_shortcut_is_the_accelerator_key_verbatim() -> Result<()> {
     scope(
         WINDOW_TITLE,
         ShortcutsActivationHandler {},
@@ -91,7 +102,7 @@ fn keyboard_shortcut_is_the_accelerator_key_in_the_windows_spelling() -> Result<
             let accelerator_key: String = unsafe { button.CurrentAcceleratorKey() }?
                 .try_into()
                 .unwrap();
-            assert_eq!(accelerator_key, "Ctrl+Shift+T");
+            assert_eq!(accelerator_key, INITIAL_SHORTCUT);
             let access_key: String = unsafe { button.CurrentAccessKey() }?.try_into().unwrap();
             assert_eq!(access_key, "R");
 
@@ -116,9 +127,12 @@ fn bstr(value: &VARIANT) -> String {
 }
 
 /// The property-changed events an update queues, read from the queue rather
-/// than through a UIA client, so no window or event handler is involved.
+/// than through a UIA client, so no window or event handler is involved. Both
+/// the old and the new `AcceleratorKey` must be the shortcut exactly as the
+/// tree gave it, so this also runs under Wine, where the UIA-client test above
+/// cannot.
 #[test]
-fn changing_the_keyboard_shortcut_raises_property_changed_events() {
+fn changing_the_keyboard_shortcut_raises_property_changed_events_verbatim() {
     let mut adapter = Adapter::new(HWND(std::ptr::null_mut()), false, NullActionHandler {});
     // Activate the adapter the way UIA does, by asking for the root. The
     // result would be handed to UIA by `UiaReturnRawElementProvider`; that
@@ -130,7 +144,7 @@ fn changing_the_keyboard_shortcut_raises_property_changed_events() {
     );
 
     let events = adapter
-        .update_if_active(|| tree("Control+Alt+T", "E"))
+        .update_if_active(|| tree(UPDATED_SHORTCUT, "E"))
         .unwrap();
 
     let mut accelerator_key = None;
@@ -154,7 +168,7 @@ fn changing_the_keyboard_shortcut_raises_property_changed_events() {
     }
     assert_eq!(
         accelerator_key,
-        Some(("Ctrl+Shift+T".into(), "Ctrl+Alt+T".into()))
+        Some((INITIAL_SHORTCUT.into(), UPDATED_SHORTCUT.into()))
     );
     assert_eq!(access_key, Some(("R".into(), "E".into())));
 }

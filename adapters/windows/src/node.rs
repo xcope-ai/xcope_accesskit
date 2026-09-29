@@ -31,7 +31,6 @@ use windows::{
 use crate::{
     context::Context,
     filters::{filter, filter_with_root_exception},
-    shortcut::write_windows_key_shortcuts,
     text::PlatformRange as PlatformTextRange,
     util::*,
 };
@@ -431,19 +430,20 @@ impl NodeWrapper<'_> {
             .map(|s| StrWrapper::new(s, self.string_buffer))
     }
 
-    /// `AcceleratorKey`: the node's keyboard shortcuts, respelled from the
-    /// ARIA grammar (`Control+Shift+T`) to the Windows one (`Ctrl+Shift+T`)
-    /// by [`write_windows_key_shortcuts`]. Chromium and Firefox hand UIA the
-    /// `aria-keyshortcuts` value verbatim; the Windows spelling is what a
-    /// native menu shows and what a reader speaks beside it.
-    fn accelerator_key(&mut self) -> Option<WideString<'_>> {
-        let shortcuts = self.node.data().keyboard_shortcut()?;
-        if shortcuts.trim().is_empty() {
-            return None;
-        }
-        let mut result = WideString::new(self.string_buffer);
-        write_windows_key_shortcuts(shortcuts, &mut result).unwrap();
-        Some(result)
+    /// `AcceleratorKey`, verbatim: the node's keyboard shortcuts exactly as
+    /// the application wrote them, in the `aria-keyshortcuts` grammar
+    /// (`Control+Shift+T`, alternatives separated by spaces), not respelled
+    /// into the Windows one (`Ctrl+Shift+T`). This is what Chromium's
+    /// `AXPlatformNodeWin` and Firefox's `uiaRawElmProvider` hand UIA for
+    /// `aria-keyshortcuts`, and the Core Accessibility API Mappings row for it
+    /// ("AcceleratorKey: <value>"), so a reader meets the same string from
+    /// this adapter as from a browser.
+    fn accelerator_key(&mut self) -> Option<StrWrapper<'_>> {
+        self.node
+            .data()
+            .keyboard_shortcut()
+            .filter(|shortcuts| !shortcuts.is_empty())
+            .map(|shortcuts| StrWrapper::new(shortcuts, self.string_buffer))
     }
 
     /// `AccessKey`, verbatim, as Chromium's `UIA_AccessKeyPropertyId` does:
