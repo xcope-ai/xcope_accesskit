@@ -707,10 +707,13 @@ impl NodeWrapper<'_> {
     }
 
     fn position_in_set(&self) -> Option<i32> {
+        // UI Automation counts from one and AccessKit from zero. A position
+        // whose count does not fit an `i32` is not published, as one past
+        // `i32::MAX` already was not, rather than overflowing the add.
         self.node
             .position_in_set()
-            .and_then(|p| p.try_into().ok())
-            .map(|p: i32| p + 1)
+            .and_then(|p| i32::try_from(p).ok())
+            .and_then(|p| p.checked_add(1))
     }
 
     fn size_of_set(&self) -> Option<i32> {
@@ -1561,6 +1564,42 @@ patterns! {
 
 // Ensures that `PlatformNode` is actually safe to use in the free-threaded
 // manner that we advertise via `ProviderOptions`.
+/// The node under a window that states `position`, wrapped as the provider
+/// reads it, answering what it publishes as `UIA_PositionInSetPropertyId`.
+#[cfg(test)]
+fn published_position(position: usize) -> Option<i32> {
+    use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+    let mut item = Node::new(Role::ListItem);
+    item.set_label("Item");
+    item.set_position_in_set(position);
+    let mut window = Node::new(Role::Window);
+    window.set_children(vec![NodeId(1)]);
+    let tree = Tree::new(
+        TreeUpdate {
+            nodes: vec![(NodeId(0), window), (NodeId(1), item)],
+            tree: Some(TreeInfo::new(NodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(0),
+        },
+        false,
+    );
+    let node = tree.state().root().children().next().unwrap();
+    let mut string_buffer = Vec::new();
+    NodeWrapper {
+        node: &node,
+        string_buffer: &mut string_buffer,
+    }
+    .position_in_set()
+}
+
+#[test]
+fn a_position_whose_count_does_not_fit_an_i32_is_not_published() {
+    assert_eq!(published_position(0), Some(1));
+    assert_eq!(published_position(i32::MAX as usize - 1), Some(i32::MAX));
+    assert_eq!(published_position(i32::MAX as usize), None);
+    assert_eq!(published_position(usize::MAX), None);
+}
+
 #[test]
 fn platform_node_impl_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
