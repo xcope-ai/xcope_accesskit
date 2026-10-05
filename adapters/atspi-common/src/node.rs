@@ -404,7 +404,12 @@ impl NodeWrapper<'_> {
     }
 
     fn position_in_set(&self) -> Option<String> {
-        self.0.position_in_set().map(|p| (p + 1).to_string())
+        // AT-SPI counts from one and AccessKit from zero. The one is added in
+        // `u128`, so a position at the top of `usize` is spelled one past it
+        // rather than overflowing: a panic in a debug build, "0" in release.
+        self.0
+            .position_in_set()
+            .map(|p| (p as u128 + 1).to_string())
     }
 
     fn size_of_set(&self) -> Option<String> {
@@ -2351,6 +2356,24 @@ mod tests {
         let actions = node.actions().unwrap();
         assert_eq!(actions[0].key_binding, ";;<Control>D");
         assert_eq!(node.action_key_binding(0).unwrap(), ";;<Control>D");
+    }
+
+    #[test]
+    fn a_position_at_the_top_of_usize_is_spelled_one_past_it() {
+        let mut item = Node::new(Role::ListItem);
+        item.set_label("Last");
+        item.set_position_in_set(usize::MAX);
+        let attributes = Harness::new(item).node().attributes().unwrap();
+        assert_eq!(
+            attributes.get("posinset").map(String::as_str),
+            Some("18446744073709551616")
+        );
+
+        let mut first = Node::new(Role::ListItem);
+        first.set_label("First");
+        first.set_position_in_set(0);
+        let attributes = Harness::new(first).node().attributes().unwrap();
+        assert_eq!(attributes.get("posinset").map(String::as_str), Some("1"));
     }
 
     #[test]
