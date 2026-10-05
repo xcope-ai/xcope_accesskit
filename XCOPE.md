@@ -65,3 +65,13 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
   and iOS tests (no Mac), MSVC, Windows doctests, release-please (every upstream release now conflicts on its deleted
   files; keep the deletion).
 - **2026-09-29.** The Windows shortcut closed: its UIA-client test passed on real Windows (Server 2025).
+- **2026-10-05.** A member's position in its set, counted from one by both platforms, overflowed at the top of the
+  range in both adapters that add the one: AT-SPI's `posinset` was `p + 1` in `usize` (a panic in debug, "0" in
+  release, at `usize::MAX`), and the Windows provider's `UIA_PositionInSetPropertyId` converted to `i32` and then added
+  (a panic, or a negative position, at exactly `i32::MAX`). AT-SPI now adds in `u128` and spells the position one past
+  `usize::MAX`, as the toolkit spells `aria-posinset` (`fe5f4d3`); Windows checks the add as `level` already did
+  and publishes no position whose count does not fit an `i32` (`774456e`). Found by the toolkit's table work, which
+  fixed the same arithmetic in its own mapping and swept these adapters: no other site adds to a value an application
+  states. Each fix's test was watched to fail in CI with the fix taken out (throwaway branch
+  `ci/posinset-inject`, deleted after: AT-SPI panicked at the add on Linux, the Windows test panicked at the add
+  on the Windows runner) and both pass on the fix.
