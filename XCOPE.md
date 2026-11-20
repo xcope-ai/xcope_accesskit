@@ -7,8 +7,10 @@ it. Upstream is offered a change when it is general; the fork does not wait on t
 
 ## Divergence from upstream
 
-Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_common` 0.21.0, `accesskit_windows`
-0.35.1, `accesskit_macos` 0.27.1, `accesskit_winit` 0.34.1). Nothing carried yet.
+Rebased onto upstream `432d066`, upstream `main` after the release of `accesskit` 0.25.2, `accesskit_consumer` 0.39.2,
+`accesskit_atspi_common` 0.21.1, `accesskit_windows` 0.35.2, `accesskit_macos` 0.27.2 and `accesskit_winit` 0.34.2.
+First forked at upstream `ce8164b` (release `accesskit` 0.25.1). On top of upstream the fork carries the repairs logged
+below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and this log.
 
 ## Log
 
@@ -75,3 +77,11 @@ Forked at upstream `ce8164b` (release `accesskit` 0.25.1, `accesskit_atspi_commo
   states. Each fix's test was watched to fail in CI with the fix taken out (throwaway branch
   `ci/posinset-inject`, deleted after: AT-SPI panicked at the add on Linux, the Windows test panicked at the add
   on the Windows runner) and both pass on the fix.
+- **2026-11-20.** Rebased onto upstream `432d066`. None of the repairs above is upstream there, in code or in a release;
+  upstream's own threads on them are AccessKit/accesskit#824 and AccessKit/accesskit#867 (issues) and
+  AccessKit/accesskit#665 and AccessKit/accesskit#668 (pull requests, neither merged). The only conflicts were
+  modify/delete on upstream's three CI files, resolved by keeping the deletion. The commits cited above are the rebased
+  ones. On the rebased head `nix run .#ci` is green in all 21 stages; the AT-SPI, Unix, schema and consumer tests pass
+  on stable too; the macOS and iOS-simulator adapters check; and under Wine the Windows tests that need no UI Automation
+  client pass, the position and `AcceleratorKey` event tests among them, while those that need one stop at Wine's
+  `E_NOTIMPL` exactly as they do on upstream's head.
