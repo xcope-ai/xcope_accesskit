@@ -85,3 +85,25 @@ below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and 
   on stable too; the macOS and iOS-simulator adapters check; and under Wine the Windows tests that need no UI Automation
   client pass, the position and `AcceleratorKey` event tests among them, while those that need one stop at Wine's
   `E_NOTIMPL` exactly as they do on upstream's head.
+- **2026-12-02.** The toolkit found the adapters dropping three more parts of the schema: no adapter read `invalid`,
+  none read `described_by` or `error_message`, and Android's read neither `description` nor `placeholder`. So a text
+  field in error told no platform's reader so, and a node described by another was heard nowhere. Repaired on
+  `fix/invalid-and-relations`, mapped as the Core Accessibility API Mappings 1.2 map the ARIA attributes, and checked
+  against Chromium, Firefox and WebKit and against what Orca and TalkBack read, from their sources:
+  - consumer (`4a6931a`, `206e5d5`, `369838f`): a relation naming a node not in the tree is skipped, where
+    `controls`, `labelled_by` and the text range's line walk (`previous_on_line`, `next_on_line`) panicked on one;
+    `described_by`, `error_message` and their reverses; and the description composed from `described_by` when the
+    node has none of its own, as the label always was from `labelled_by`.
+  - AT-SPI (`84fef55`): INVALID_ENTRY for any invalid input, DESCRIBED_BY with DESCRIPTION_FOR, ERROR_MESSAGE with
+    ERROR_FOR.
+  - Windows (`ff97d78`): `IsDataValidForForm` answered on every node, since its documented default is FALSE;
+    `DescribedBy`; the error message in `ControllerFor`.
+  - macOS (`4087233`): `AXInvalid` ("true", "spelling", "grammar") and `AXErrorMessageElements`.
+  - Android (`f762b73`): the hint text (placeholder, then description), content invalid, and the error message's text
+    as the error. No words are made up for an invalid node without an error message, so TalkBack, which says nothing
+    for content invalid alone, hears an error only where the application names the node holding it.
+
+  Each row was watched to fail with a defect planted: the consumer, AT-SPI and Android rows on Linux, the Windows event
+  row under Wine 11, and the macOS rows on an Apple silicon Mac, the first run of this fork's macOS tests anywhere. Not
+  repaired here: `details` is unread; no text run carries the `invalid` text attribute; Android raises no
+  `CONTENT_CHANGE_TYPE_ERROR` event.
