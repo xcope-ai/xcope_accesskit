@@ -536,6 +536,8 @@ impl<Filter: Fn(&NodeRef) -> FilterResult> FusedIterator for FilteredChildren<'_
 
 pub(crate) enum LabelledBy<'a, Filter: Fn(&NodeRef) -> FilterResult> {
     FromDescendants(FilteredChildren<'a, Filter>),
+    /// The nodes the node's `labelled_by` names, skipping an id that names no
+    /// node in the tree, as `NodeRef::controls` does.
     Explicit {
         ids: core::slice::Iter<'a, NodeId>,
         tree_state: &'a TreeState,
@@ -554,15 +556,15 @@ impl<'a, Filter: Fn(&NodeRef) -> FilterResult> Iterator for LabelledBy<'a, Filte
                 tree_state,
                 node_id,
             } => ids
-                .next()
-                .map(|id| tree_state.node_by_id(node_id.with_same_tree(*id)).unwrap()),
+                .by_ref()
+                .find_map(|id| tree_state.node_by_id(node_id.with_same_tree(*id))),
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         match self {
             Self::FromDescendants(iter) => iter.size_hint(),
-            Self::Explicit { ids, .. } => ids.size_hint(),
+            Self::Explicit { ids, .. } => (0, ids.size_hint().1),
         }
     }
 }
@@ -576,8 +578,9 @@ impl<Filter: Fn(&NodeRef) -> FilterResult> DoubleEndedIterator for LabelledBy<'_
                 tree_state,
                 node_id,
             } => ids
-                .next_back()
-                .map(|id| tree_state.node_by_id(node_id.with_same_tree(*id)).unwrap()),
+                .by_ref()
+                .rev()
+                .find_map(|id| tree_state.node_by_id(node_id.with_same_tree(*id))),
         }
     }
 }

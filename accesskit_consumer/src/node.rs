@@ -990,13 +990,16 @@ impl<'a> NodeRef<'a> {
         )
     }
 
+    /// The nodes this node controls. An id that names no node in the tree is
+    /// skipped: a relation can outlive the node it names, and a reader asking
+    /// for it must not take the application down.
     pub fn controls(&self) -> impl DoubleEndedIterator<Item = NodeRef<'a>> + use<'a> {
         let state = self.tree_state;
         let id = self.id;
         let data = &self.state.data;
         data.controls()
             .iter()
-            .map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)).unwrap())
+            .filter_map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)))
     }
 
     pub fn active_descendant(&self) -> Option<NodeRef<'a>> {
@@ -1142,7 +1145,7 @@ mod tests {
         Action, Affine, Node, NodeId, Point, Rect, Role, TextDirection, TextPosition,
         TextSelection, TreeId, TreeInfo, TreeUpdate, Vec2,
     };
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
 
     use crate::tests::*;
 
@@ -2197,6 +2200,74 @@ mod tests {
         assert_eq!(
             text_input_value(Role::TextInput, "a\u{1f44d}b").as_deref(),
             Some("a\u{1f44d}b")
+        );
+    }
+
+    #[test]
+    fn controls_skips_ids_not_in_the_tree() {
+        const MISSING_ID: NodeId = NodeId(9);
+        let update = TreeUpdate {
+            nodes: vec![
+                (NodeId(0), {
+                    let mut node = Node::new(Role::Window);
+                    node.set_children(vec![NodeId(1), NodeId(2)]);
+                    node
+                }),
+                (NodeId(1), {
+                    let mut node = Node::new(Role::Button);
+                    node.set_controls(vec![MISSING_ID, NodeId(2)]);
+                    node
+                }),
+                (NodeId(2), Node::new(Role::ListBox)),
+            ],
+            tree: Some(TreeInfo::new(NodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(0),
+        };
+        let tree = crate::Tree::new(update, false);
+        let button = tree.state().node_by_id(nid(NodeId(1))).unwrap();
+        assert_eq!(
+            button.controls().map(|node| node.id()).collect::<Vec<_>>(),
+            vec![nid(NodeId(2))]
+        );
+    }
+
+    #[test]
+    fn labelled_by_skips_ids_not_in_the_tree() {
+        const MISSING_ID: NodeId = NodeId(9);
+        const LABEL: &str = "Remember me";
+        let update = TreeUpdate {
+            nodes: vec![
+                (NodeId(0), {
+                    let mut node = Node::new(Role::Window);
+                    node.set_children(vec![NodeId(1), NodeId(2)]);
+                    node
+                }),
+                (NodeId(1), {
+                    let mut node = Node::new(Role::CheckBox);
+                    node.set_labelled_by(vec![MISSING_ID, NodeId(2), MISSING_ID]);
+                    node
+                }),
+                (NodeId(2), {
+                    let mut node = Node::new(Role::Label);
+                    node.set_value(LABEL);
+                    node
+                }),
+            ],
+            tree: Some(TreeInfo::new(NodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(0),
+        };
+        let tree = crate::Tree::new(update, false);
+        let checkbox = tree.state().node_by_id(nid(NodeId(1))).unwrap();
+        assert_eq!(checkbox.label().as_deref(), Some(LABEL));
+        assert_eq!(
+            checkbox
+                .labelled_by()
+                .rev()
+                .map(|node| node.id())
+                .collect::<Vec<_>>(),
+            vec![nid(NodeId(2))]
         );
     }
 }
