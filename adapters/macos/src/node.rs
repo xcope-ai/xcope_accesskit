@@ -11,7 +11,8 @@
 #![allow(non_upper_case_globals)]
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Orientation, Role, TextAlign, TextSelection, Toggled,
+    Action, ActionData, ActionRequest, Invalid, Orientation, Role, TextAlign, TextSelection,
+    Toggled,
 };
 use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree};
 use objc2::{
@@ -405,6 +406,26 @@ impl<'a> NodeWrapper<'a> {
 
     pub(crate) fn is_item_like(&self) -> bool {
         self.0.is_item_like() && self.0.role() != Role::Tab
+    }
+
+    /// `AXInvalid` while the node's input is invalid, spelled as WebKit and
+    /// the Core Accessibility API Mappings spell `aria-invalid`: "true",
+    /// "spelling" or "grammar".
+    pub(crate) fn invalid(&self) -> Option<&'static str> {
+        self.0.data().invalid().map(|invalid| match invalid {
+            Invalid::True => "true",
+            Invalid::Spelling => "spelling",
+            Invalid::Grammar => "grammar",
+        })
+    }
+
+    /// The node `AXErrorMessageElements` names: the node's error message, as
+    /// the Core Accessibility API Mappings, Chromium and WebKit map
+    /// `aria-errormessage`, unless a reader cannot reach it.
+    pub(crate) fn error_message(&self) -> Option<NodeRef<'a>> {
+        self.0
+            .error_message()
+            .filter(|node| filter(node) == FilterResult::Include)
     }
 }
 
@@ -1116,7 +1137,7 @@ declare_class!(
 
         #[method_id(accessibilityAttributeValue:)]
         fn accessibility_attribute_value(&self, attr: &NSString) -> Option<Id<NSObject>> {
-            self.resolve(|node| {
+            self.resolve_with_context(|node, _, context| {
                 if attr == ns_string!("AXBrailleLabel") && node.has_braille_label() {
                     return Some(Id::into_super(NSString::from_str(node.braille_label().unwrap())))
                 } else if attr == ns_string!("AXBrailleRoleDescription") && node.has_braille_role_description() {
@@ -1134,6 +1155,13 @@ declare_class!(
                 } else if attr == ns_string!("AXMenuItemCmdModifiers") {
                     let equivalent = NodeWrapper(node).menu_item_key_equivalent()?;
                     return Some(Id::into_super(Id::into_super(NSNumber::new_u32(equivalent.modifiers))))
+                } else if attr == ns_string!("AXInvalid") {
+                    let invalid = NodeWrapper(node).invalid()?;
+                    return Some(Id::into_super(NSString::from_str(invalid)))
+                } else if attr == ns_string!("AXErrorMessageElements") {
+                    let message = NodeWrapper(node).error_message()?;
+                    let elements = vec![context.get_or_create_platform_node(message.id())];
+                    return Some(Id::into_super(NSArray::from_vec(elements)))
                 }
 
                 None
@@ -1332,6 +1360,8 @@ declare_class!(
                         || node.has_braille_role_description()
                         || node.has_html_id()
                         || NodeWrapper(node).keyboard_shortcut().is_some()
+                        || NodeWrapper(node).invalid().is_some()
+                        || NodeWrapper(node).error_message().is_some()
                 }
                 if selector == sel!(accessibilityURL) {
                     return node.supports_url();
@@ -1402,5 +1432,77 @@ impl PlatformNode {
                 .collect::<Vec<Id<PlatformNode>>>();
             NSArray::from_vec(platform_nodes)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use accesskit::{Invalid, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+    use accesskit_consumer::Tree;
+
+    use super::NodeWrapper;
+
+    const FIELD_ID: NodeId = NodeId(1);
+    const MESSAGE_ID: NodeId = NodeId(2);
+
+    /// A field, invalid as `invalid` says and naming an error message,
+    /// hidden from readers or not.
+    fn form(invalid: Option<Invalid>, message_hidden: bool) -> Tree {
+        let mut window = Node::new(Role::Window);
+        window.set_children(vec![FIELD_ID, MESSAGE_ID]);
+        let mut field = Node::new(Role::TextInput);
+        field.set_label("Postcode");
+        field.set_error_message(MESSAGE_ID);
+        if let Some(invalid) = invalid {
+            field.set_invalid(invalid);
+        }
+        let mut message = Node::new(Role::Label);
+        message.set_value("Too short");
+        if message_hidden {
+            message.set_hidden();
+        }
+        Tree::new(
+            TreeUpdate {
+                nodes: vec![
+                    (NodeId(0), window),
+                    (FIELD_ID, field),
+                    (MESSAGE_ID, message),
+                ],
+                tree: Some(TreeInfo::new(NodeId(0))),
+                tree_id: TreeId::ROOT,
+                focus: FIELD_ID,
+            },
+            false,
+        )
+    }
+
+    fn ax_invalid(invalid: Option<Invalid>) -> Option<&'static str> {
+        let tree = form(invalid, false);
+        let field = tree
+            .state()
+            .node_by_tree_local_id(FIELD_ID, TreeId::ROOT)
+            .unwrap();
+        NodeWrapper(&field).invalid()
+    }
+
+    #[test]
+    fn invalid_input_is_ax_invalid_spelled_as_webkit_spells_it() {
+        assert_eq!(ax_invalid(Some(Invalid::True)), Some("true"));
+        assert_eq!(ax_invalid(Some(Invalid::Spelling)), Some("spelling"));
+        assert_eq!(ax_invalid(Some(Invalid::Grammar)), Some("grammar"));
+        assert_eq!(ax_invalid(None), None);
+    }
+
+    #[test]
+    fn the_error_message_element_is_left_out_while_a_reader_cannot_reach_it() {
+        for (hidden, expected) in [(false, Some(MESSAGE_ID)), (true, None)] {
+            let tree = form(Some(Invalid::True), hidden);
+            let state = tree.state();
+            let field = state.node_by_tree_local_id(FIELD_ID, TreeId::ROOT).unwrap();
+            let message = NodeWrapper(&field).error_message().map(|node| node.id());
+            let expected =
+                expected.map(|id| state.node_by_tree_local_id(id, TreeId::ROOT).unwrap().id());
+            assert_eq!(message, expected, "hidden: {hidden}");
+        }
     }
 }
