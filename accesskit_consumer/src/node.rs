@@ -12,11 +12,7 @@ use accesskit::{
     Action, Affine, AriaCurrent, HasPopup, Live, Node, NodeId, Orientation, Point, Rect, Role,
     SortDirection, TextSelection, Toggled, TreeId,
 };
-use alloc::{
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
+use alloc::{string::String, vec, vec::Vec};
 use core::fmt;
 
 use crate::filters::FilterResult;
@@ -805,14 +801,52 @@ impl<'a> NodeRef<'a> {
         }
     }
 
+    /// The node's description: its own [`Node::description`] if it has one,
+    /// and otherwise the text of the nodes its `described_by` names, joined
+    /// by spaces, as [`NodeRef::label`] is composed from `labelled_by`. Each
+    /// describing node contributes its value if it is a [`Role::Label`] and
+    /// its label otherwise.
+    ///
+    /// [`Node::description`]: accesskit::Node::description
     pub fn description(&self) -> Option<String> {
-        self.data()
-            .description()
-            .map(|description| description.to_string())
+        let mut result = String::new();
+        self.write_description(&mut result)
+            .unwrap()
+            .then_some(result)
     }
 
     pub fn has_description(&self) -> bool {
-        self.data().description().is_some()
+        if self.data().description().is_some() {
+            return true;
+        }
+        self.described_by().any(|node| {
+            if node.label_comes_from_value() {
+                node.has_value()
+            } else {
+                node.data().label().is_some()
+            }
+        })
+    }
+
+    pub fn write_description<W: fmt::Write>(&self, mut writer: W) -> Result<bool, fmt::Error> {
+        if let Some(description) = self.data().description() {
+            writer.write_str(description)?;
+            return Ok(true);
+        }
+        let mut wrote_one = false;
+        for node in self.described_by() {
+            let writer = SpacePrefixingWriter {
+                inner: &mut writer,
+                need_prefix: wrote_one,
+            };
+            let wrote_this_time = if node.label_comes_from_value() {
+                node.write_value(writer)
+            } else {
+                node.write_label_direct(writer)
+            }?;
+            wrote_one = wrote_one || wrote_this_time;
+        }
+        Ok(wrote_one)
     }
 
     pub fn url(&self) -> Option<&str> {
@@ -1000,6 +1034,63 @@ impl<'a> NodeRef<'a> {
         data.controls()
             .iter()
             .filter_map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)))
+    }
+
+    /// The nodes whose contents describe this node, in the order its
+    /// `described_by` names them. An id that names no node in the tree is
+    /// skipped.
+    pub fn described_by(&self) -> impl DoubleEndedIterator<Item = NodeRef<'a>> + use<'a> {
+        let state = self.tree_state;
+        let id = self.id;
+        let data = &self.state.data;
+        data.described_by()
+            .iter()
+            .filter_map(move |describing_id| state.node_by_id(id.with_same_tree(*describing_id)))
+    }
+
+    /// The node whose contents are this node's error message, if its
+    /// `error_message` names a node in the tree.
+    pub fn error_message(&self) -> Option<NodeRef<'a>> {
+        self.state
+            .data
+            .error_message()
+            .and_then(|id| self.tree_state.node_by_id(self.id.with_same_tree(id)))
+    }
+
+    /// The nodes whose `described_by` names this node, the reverse of
+    /// [`NodeRef::described_by`], in the order of their ids.
+    ///
+    /// Nothing indexes the reverse of a relation, so this walks every node of
+    /// this node's tree: ask it when a platform asks for it, not on every
+    /// update.
+    pub fn description_for(&self) -> Vec<NodeRef<'a>> {
+        self.reverse_relation(|data, id| data.described_by().contains(&id))
+    }
+
+    /// The nodes whose `error_message` names this node, the reverse of
+    /// [`NodeRef::error_message`], in the order of their ids. Like
+    /// [`NodeRef::description_for`], this walks every node of the tree.
+    pub fn error_message_for(&self) -> Vec<NodeRef<'a>> {
+        self.reverse_relation(|data, id| data.error_message() == Some(id))
+    }
+
+    fn reverse_relation(&self, names: impl Fn(&Node, NodeId) -> bool) -> Vec<NodeRef<'a>> {
+        let (local_id, tree_index) = self.id.to_components();
+        let tree_state = self.tree_state;
+        let mut sources: Vec<NodeRef<'a>> = tree_state
+            .nodes
+            .iter()
+            .filter(|(id, state)| {
+                id.to_components().1 == tree_index && names(&state.data, local_id)
+            })
+            .map(|(id, state)| NodeRef {
+                tree_state,
+                id: *id,
+                state,
+            })
+            .collect();
+        sources.sort_by_key(|node| node.id);
+        sources
     }
 
     pub fn active_descendant(&self) -> Option<NodeRef<'a>> {
@@ -2269,5 +2360,164 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![nid(NodeId(2))]
         );
+    }
+
+    const FORM_ID: NodeId = NodeId(0);
+    const SECOND_FIELD_ID: NodeId = NodeId(2);
+    const HELPER_ID: NodeId = NodeId(3);
+    const ERROR_ID: NodeId = NodeId(4);
+    const FIRST_FIELD_ID: NodeId = NodeId(5);
+    const HINT_ID: NodeId = NodeId(6);
+    const UNRELATED_ID: NodeId = NodeId(7);
+    const MISSING_ID: NodeId = NodeId(9);
+    const HELPER_TEXT: &str = "At least eight characters";
+    const HINT_LABEL: &str = "Password rules";
+    const ERROR_TEXT: &str = "Too short";
+
+    /// Two fields described by one helper text: the first also by a button
+    /// whose label is the hint, and in error, with an error message; the
+    /// second with a description of its own. The first field's id is above
+    /// the second's, so a reverse lookup in id order lists them backwards.
+    fn described_form() -> crate::Tree {
+        let update = TreeUpdate {
+            nodes: vec![
+                (FORM_ID, {
+                    let mut node = Node::new(Role::Form);
+                    node.set_children(vec![
+                        FIRST_FIELD_ID,
+                        HELPER_ID,
+                        HINT_ID,
+                        ERROR_ID,
+                        SECOND_FIELD_ID,
+                        UNRELATED_ID,
+                    ]);
+                    node
+                }),
+                (FIRST_FIELD_ID, {
+                    let mut node = Node::new(Role::PasswordInput);
+                    node.set_described_by(vec![MISSING_ID, HELPER_ID, HINT_ID]);
+                    node.set_error_message(ERROR_ID);
+                    node.set_invalid(accesskit::Invalid::True);
+                    node
+                }),
+                (HELPER_ID, {
+                    let mut node = Node::new(Role::Label);
+                    node.set_value(HELPER_TEXT);
+                    node
+                }),
+                (HINT_ID, {
+                    let mut node = Node::new(Role::Button);
+                    node.set_label(HINT_LABEL);
+                    node
+                }),
+                (ERROR_ID, {
+                    let mut node = Node::new(Role::Label);
+                    node.set_value(ERROR_TEXT);
+                    node
+                }),
+                (SECOND_FIELD_ID, {
+                    let mut node = Node::new(Role::TextInput);
+                    node.set_description("Its own words");
+                    node.push_described_by(HELPER_ID);
+                    node.set_error_message(MISSING_ID);
+                    node
+                }),
+                (UNRELATED_ID, Node::new(Role::TextInput)),
+            ],
+            tree: Some(TreeInfo::new(FORM_ID)),
+            tree_id: TreeId::ROOT,
+            focus: FORM_ID,
+        };
+        crate::Tree::new(update, false)
+    }
+
+    fn ids<'a>(nodes: impl IntoIterator<Item = super::NodeRef<'a>>) -> Vec<super::FullNodeId> {
+        nodes.into_iter().map(|node| node.id()).collect()
+    }
+
+    #[test]
+    fn described_by_and_error_message_follow_their_relations() {
+        let tree = described_form();
+        let state = tree.state();
+        let first = state.node_by_id(nid(FIRST_FIELD_ID)).unwrap();
+        assert_eq!(ids(first.described_by()), [nid(HELPER_ID), nid(HINT_ID)]);
+        assert_eq!(
+            ids(first.described_by().rev()),
+            [nid(HINT_ID), nid(HELPER_ID)]
+        );
+        assert_eq!(
+            first.error_message().map(|node| node.id()),
+            Some(nid(ERROR_ID))
+        );
+        let second = state.node_by_id(nid(SECOND_FIELD_ID)).unwrap();
+        assert!(second.error_message().is_none());
+        let unrelated = state.node_by_id(nid(UNRELATED_ID)).unwrap();
+        assert_eq!(unrelated.described_by().count(), 0);
+        assert!(unrelated.error_message().is_none());
+    }
+
+    #[test]
+    fn description_for_and_error_message_for_are_the_reverse() {
+        let tree = described_form();
+        let state = tree.state();
+        let node = |id| state.node_by_id(nid(id)).unwrap();
+        assert_eq!(
+            ids(node(HELPER_ID).description_for()),
+            [nid(SECOND_FIELD_ID), nid(FIRST_FIELD_ID)]
+        );
+        assert_eq!(ids(node(HINT_ID).description_for()), [nid(FIRST_FIELD_ID)]);
+        assert_eq!(
+            ids(node(ERROR_ID).error_message_for()),
+            [nid(FIRST_FIELD_ID)]
+        );
+        assert!(node(ERROR_ID).description_for().is_empty());
+        assert!(node(HELPER_ID).error_message_for().is_empty());
+        assert!(node(UNRELATED_ID).description_for().is_empty());
+    }
+
+    #[test]
+    fn description_is_composed_from_described_by() {
+        let tree = described_form();
+        let state = tree.state();
+        let node = |id| state.node_by_id(nid(id)).unwrap();
+        let first = node(FIRST_FIELD_ID);
+        assert_eq!(
+            first.description(),
+            Some([HELPER_TEXT, HINT_LABEL].join(" "))
+        );
+        assert!(first.has_description());
+        // A description of its own comes first, as a label does.
+        let second = node(SECOND_FIELD_ID);
+        assert_eq!(second.description().as_deref(), Some("Its own words"));
+        assert!(second.has_description());
+        let unrelated = node(UNRELATED_ID);
+        assert_eq!(unrelated.description(), None);
+        assert!(!unrelated.has_description());
+    }
+
+    #[test]
+    fn a_describing_node_without_text_describes_nothing() {
+        let update = TreeUpdate {
+            nodes: vec![
+                (NodeId(0), {
+                    let mut node = Node::new(Role::Window);
+                    node.set_children(vec![NodeId(1), NodeId(2)]);
+                    node
+                }),
+                (NodeId(1), {
+                    let mut node = Node::new(Role::TextInput);
+                    node.set_described_by(vec![NodeId(2)]);
+                    node
+                }),
+                (NodeId(2), Node::new(Role::GenericContainer)),
+            ],
+            tree: Some(TreeInfo::new(NodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(0),
+        };
+        let tree = crate::Tree::new(update, false);
+        let field = tree.state().node_by_id(nid(NodeId(1))).unwrap();
+        assert_eq!(field.description(), None);
+        assert!(!field.has_description());
     }
 }
