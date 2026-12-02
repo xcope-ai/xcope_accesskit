@@ -668,6 +668,15 @@ impl NodeWrapper<'_> {
         self.node.is_required()
     }
 
+    /// `IsDataValidForForm`, answered on every node rather than only on an
+    /// invalid one: UIA's documented default for it is FALSE, so a node that
+    /// left it unanswered would read as invalid to any client that takes
+    /// the default. Every kind of invalid input reads FALSE, as Chromium
+    /// maps `aria-invalid`.
+    fn is_data_valid_for_form(&self) -> bool {
+        self.node.data().invalid().is_none()
+    }
+
     fn is_scroll_item_pattern_supported(&self) -> bool {
         self.node.supports_action(Action::ScrollIntoView, &filter)
     }
@@ -798,6 +807,61 @@ impl NodeWrapper<'_> {
             });
         }
     }
+}
+
+/// The nodes UIA's `ControllerFor` names: the nodes this one controls, then
+/// its error message, as the Core Accessibility API Mappings, Chromium and
+/// Firefox map `aria-errormessage`. A node a client cannot reach is left out.
+fn controller_for<'a>(node: &NodeRef<'a>) -> impl Iterator<Item = NodeRef<'a>> + use<'a> {
+    node.controls()
+        .chain(node.error_message())
+        .filter(|target| filter(target) == FilterResult::Include)
+}
+
+/// The nodes UIA's `DescribedBy` names: Microsoft's "elements that provide
+/// more information about the automation element", which is what
+/// `described_by` is. A node a client cannot reach is left out.
+fn described_by<'a>(node: &NodeRef<'a>) -> impl Iterator<Item = NodeRef<'a>> + use<'a> {
+    node.described_by()
+        .filter(|target| filter(target) == FilterResult::Include)
+}
+
+fn uia_elements<'a>(
+    context: &Arc<Context>,
+    nodes: impl Iterator<Item = NodeRef<'a>>,
+) -> Vec<IUnknown> {
+    nodes
+        .map(|node| {
+            context
+                .get_or_create_platform_node(node.id())
+                .into_interface::<IRawElementProviderSimple>()
+                .into()
+        })
+        .collect()
+}
+
+/// Queues a property-changed event for a property that names elements, when
+/// the nodes it names differ between `old` and `new`.
+fn enqueue_relation_change<'a>(
+    queue: &mut Vec<QueuedEvent>,
+    context: &Arc<Context>,
+    element: &IRawElementProviderSimple,
+    property_id: UIA_PROPERTY_ID,
+    old: impl Iterator<Item = NodeRef<'a>>,
+    new: impl Iterator<Item = NodeRef<'a>>,
+) {
+    let old: Vec<FullNodeId> = old.map(|node| node.id()).collect();
+    let new: Vec<NodeRef<'a>> = new.collect();
+    if old.iter().copied().eq(new.iter().map(|node| node.id())) {
+        return;
+    }
+    enqueue_property_change(
+        queue,
+        element,
+        property_id,
+        Variant::empty(),
+        uia_elements(context, new.into_iter()).into(),
+    );
 }
 
 fn enqueue_property_change(
@@ -1072,14 +1136,10 @@ impl IRawElementProviderSimple_Impl for PlatformNode_Impl {
                         result = toolkit_description(state, &mut buffer).into()
                     }
                     UIA_ControllerForPropertyId => {
-                        let controlled: Vec<IUnknown> = node
-                            .controls()
-                            .filter(|controlled| filter(controlled) == FilterResult::Include)
-                            .map(|controlled| context.get_or_create_platform_node(controlled.id()))
-                            .map(|result| result.into_interface::<IRawElementProviderSimple>())
-                            .filter_map(|controlled| controlled.cast::<IUnknown>().ok())
-                            .collect();
-                        result = controlled.into();
+                        result = uia_elements(context, controller_for(&node)).into();
+                    }
+                    UIA_DescribedByPropertyId => {
+                        result = uia_elements(context, described_by(&node)).into();
                     }
                     _ => (),
                 }
@@ -1242,31 +1302,22 @@ macro_rules! properties {
                     }
                 })*
 
-                let mut old_controls = old.node.controls().filter(|controlled| filter(controlled) == FilterResult::Include);
-                let mut new_controls = self.node.controls().filter(|controlled| filter(controlled) == FilterResult::Include);
-                let mut are_equal = true;
-                let mut controls: Vec<IUnknown> = Vec::new();
-                loop {
-                    let old_controlled = old_controls.next();
-                    let new_controlled = new_controls.next();
-                    match (old_controlled, new_controlled) {
-                        (Some(a), Some(b)) => {
-                            are_equal = are_equal && a.id() == b.id();
-                            controls.push(context.get_or_create_platform_node(b.id()).into_interface::<IRawElementProviderSimple>().into());
-                        }
-                        (None, None) => break,
-                        _ => are_equal = false,
-                    }
-                }
-                if !are_equal {
-                    enqueue_property_change(
-                        queue,
-                        &element,
-                        UIA_ControllerForPropertyId,
-                        Variant::empty(),
-                        controls.into(),
-                    );
-                }
+                enqueue_relation_change(
+                    queue,
+                    context,
+                    element,
+                    UIA_ControllerForPropertyId,
+                    controller_for(old.node),
+                    controller_for(self.node),
+                );
+                enqueue_relation_change(
+                    queue,
+                    context,
+                    element,
+                    UIA_DescribedByPropertyId,
+                    described_by(old.node),
+                    described_by(self.node),
+                );
             }
         }
     };
@@ -1353,6 +1404,7 @@ properties! {
     (UIA_ClassNamePropertyId, class_name),
     (UIA_OrientationPropertyId, orientation),
     (UIA_IsRequiredForFormPropertyId, is_required),
+    (UIA_IsDataValidForFormPropertyId, is_data_valid_for_form),
     (UIA_IsPasswordPropertyId, is_password),
     (UIA_LevelPropertyId, level),
     (UIA_PositionInSetPropertyId, position_in_set),
