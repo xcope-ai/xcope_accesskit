@@ -90,6 +90,41 @@ impl NodeWrapper<'_> {
         }
     }
 
+    /// Whether the node's input is invalid, which Android calls content
+    /// invalid. Every kind of invalid input is, as Chromium maps it.
+    fn is_content_invalid(&self) -> bool {
+        self.0.data().invalid().is_some()
+    }
+
+    /// The error a reader speaks with the node, as TalkBack speaks "Error:
+    /// <error>": the text of the node's error message, while the node is
+    /// invalid, as Chromium's builder sets it. An invalid node without an
+    /// error message has none; no words are made up for it.
+    pub(crate) fn error(&self) -> Option<String> {
+        if !self.is_content_invalid() {
+            return None;
+        }
+        let message = self.0.error_message()?;
+        NodeWrapper(&message)
+            .content_description()
+            .filter(|error| !error.is_empty())
+    }
+
+    /// The hint text: the placeholder, then the description, joined by a
+    /// space, as Chromium's `GetAndroidHint` composes it. TalkBack speaks it
+    /// on every node but a text field that holds text.
+    pub(crate) fn hint_text(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            self.0.placeholder().map(str::to_string),
+            self.0.description(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
     fn url(&self) -> Option<&str> {
         if self.0.supports_url() || self.0.role() == Role::Image {
             self.0.url()
@@ -319,6 +354,34 @@ impl NodeWrapper<'_> {
             .unwrap();
         }
 
+        if let Some(hint) = self.hint_text() {
+            let hint = env.new_string(hint).unwrap();
+            env.call_method(
+                node_info,
+                "setHintText",
+                "(Ljava/lang/CharSequence;)V",
+                &[(&hint).into()],
+            )
+            .unwrap();
+        }
+        env.call_method(
+            node_info,
+            "setContentInvalid",
+            "(Z)V",
+            &[self.is_content_invalid().into()],
+        )
+        .unwrap();
+        if let Some(error) = self.error() {
+            let error = env.new_string(error).unwrap();
+            env.call_method(
+                node_info,
+                "setError",
+                "(Ljava/lang/CharSequence;)V",
+                &[(&error).into()],
+            )
+            .unwrap();
+        }
+
         if let Some(text) = self.text() {
             let text = env.new_string(text).unwrap();
             env.call_method(
@@ -443,5 +506,113 @@ impl NodeWrapper<'_> {
         };
         env.call_method(node_info, "setLiveRegion", "(I)V", &[live.into()])
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use accesskit::{Invalid, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+    use accesskit_consumer::Tree;
+
+    use super::NodeWrapper;
+
+    const FIELD_ID: NodeId = NodeId(1);
+    const HELPER_ID: NodeId = NodeId(2);
+    const MESSAGE_ID: NodeId = NodeId(3);
+
+    /// A field with a placeholder and a value, described by a helper label
+    /// and naming an error message, then the helper and the message.
+    fn form(field: impl FnOnce(&mut Node)) -> Tree {
+        let mut window = Node::new(Role::Window);
+        window.set_children(vec![FIELD_ID, HELPER_ID, MESSAGE_ID]);
+        let mut node = Node::new(Role::TextInput);
+        node.set_label("Postcode");
+        node.set_placeholder("12345");
+        node.set_described_by(vec![HELPER_ID]);
+        node.set_error_message(MESSAGE_ID);
+        field(&mut node);
+        let mut helper = Node::new(Role::Label);
+        helper.set_value("Five digits");
+        let mut message = Node::new(Role::Label);
+        message.set_value("Too short");
+        Tree::new(
+            TreeUpdate {
+                nodes: vec![
+                    (NodeId(0), window),
+                    (FIELD_ID, node),
+                    (HELPER_ID, helper),
+                    (MESSAGE_ID, message),
+                ],
+                tree: Some(TreeInfo::new(NodeId(0))),
+                tree_id: TreeId::ROOT,
+                focus: FIELD_ID,
+            },
+            false,
+        )
+    }
+
+    fn read<T>(tree: &Tree, f: impl FnOnce(&NodeWrapper) -> T) -> T {
+        let field = tree
+            .state()
+            .node_by_tree_local_id(FIELD_ID, TreeId::ROOT)
+            .unwrap();
+        f(&NodeWrapper(&field))
+    }
+
+    #[test]
+    fn the_hint_is_the_placeholder_then_the_description() {
+        let tree = form(|_| {});
+        assert_eq!(
+            read(&tree, |field| field.hint_text()).as_deref(),
+            Some("12345 Five digits")
+        );
+        let tree = form(|field| field.clear_placeholder());
+        assert_eq!(
+            read(&tree, |field| field.hint_text()).as_deref(),
+            Some("Five digits")
+        );
+        let tree = form(|field| field.clear_described_by());
+        assert_eq!(
+            read(&tree, |field| field.hint_text()).as_deref(),
+            Some("12345")
+        );
+        let tree = form(|field| {
+            field.clear_placeholder();
+            field.clear_described_by();
+        });
+        assert_eq!(read(&tree, |field| field.hint_text()), None);
+    }
+
+    #[test]
+    fn invalid_input_is_content_invalid_with_its_error_message_as_the_error() {
+        for invalid in [Invalid::True, Invalid::Spelling, Invalid::Grammar] {
+            let tree = form(|field| field.set_invalid(invalid));
+            assert!(
+                read(&tree, |field| field.is_content_invalid()),
+                "{invalid:?}"
+            );
+            assert_eq!(
+                read(&tree, |field| field.error()).as_deref(),
+                Some("Too short"),
+                "{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_valid_field_has_no_error_even_with_an_error_message() {
+        let tree = form(|_| {});
+        assert!(!read(&tree, |field| field.is_content_invalid()));
+        assert_eq!(read(&tree, |field| field.error()), None);
+    }
+
+    #[test]
+    fn an_invalid_field_without_an_error_message_has_no_words_made_up() {
+        let tree = form(|field| {
+            field.set_invalid(Invalid::True);
+            field.clear_error_message();
+        });
+        assert!(read(&tree, |field| field.is_content_invalid()));
+        assert_eq!(read(&tree, |field| field.error()), None);
     }
 }
