@@ -323,6 +323,12 @@ impl NodeWrapper<'_> {
         if state.is_required() {
             atspi_state.insert(State::Required);
         }
+        // Any kind of invalid input, as Chromium's `GetAtkState` does. The
+        // AT-SPI state for it is INVALID_ENTRY: `State::Invalid` is the
+        // placeholder for a state AT-SPI does not know.
+        if state.data().invalid().is_some() {
+            atspi_state.insert(State::InvalidEntry);
+        }
         if state.is_multiselectable() {
             atspi_state.insert(State::Multiselectable);
         }
@@ -1108,11 +1114,31 @@ impl PlatformNode {
                 .controls()
                 .filter(|controlled| filter(controlled) == FilterResult::Include)
                 .map(|controlled| controlled.id())
-                .map(f)
+                .map(&f)
                 .collect();
             if !controls.is_empty() {
                 relations.insert(RelationType::ControllerFor, controls);
             }
+            // Each relation and its reverse, as Chromium's `GetAtkRelations`
+            // publishes `aria-describedby` and `aria-errormessage`, with the
+            // nodes a reader cannot reach left out as they are above.
+            let mut insert = |relation, nodes: Vec<NodeRef<'_>>| {
+                let nodes: Vec<_> = nodes
+                    .into_iter()
+                    .filter(|node| filter(node) == FilterResult::Include)
+                    .map(|node| f(node.id()))
+                    .collect();
+                if !nodes.is_empty() {
+                    relations.insert(relation, nodes);
+                }
+            };
+            insert(RelationType::DescribedBy, node.described_by().collect());
+            insert(RelationType::DescriptionFor, node.description_for());
+            insert(
+                RelationType::ErrorMessage,
+                node.error_message().into_iter().collect(),
+            );
+            insert(RelationType::ErrorFor, node.error_message_for());
             Ok(relations)
         })
     }
@@ -2225,11 +2251,11 @@ mod tests {
     use super::{NodeIdOrRoot, PlatformNode};
     use crate::{Adapter, AdapterCallback, AppContext, Event, ObjectEvent, State, WindowBounds};
     use accesskit::{
-        Action, ActionData, ActionHandler, ActionRequest, HasPopup, Node, NodeId, Role, ScrollUnit,
-        TreeId, TreeInfo, TreeUpdate,
+        Action, ActionData, ActionHandler, ActionRequest, HasPopup, Invalid, Node, NodeId, Role,
+        ScrollUnit, TreeId, TreeInfo, TreeUpdate,
     };
     use accesskit_consumer::FullNodeId;
-    use atspi_common::{Interface, InterfaceSet};
+    use atspi_common::{Interface, InterfaceSet, RelationType};
     use std::sync::{Arc, Mutex};
 
     type States = Arc<Mutex<Vec<(State, bool)>>>;
@@ -2272,15 +2298,21 @@ mod tests {
 
     impl Harness {
         fn new(node: Node) -> Self {
+            Self::with_nodes(vec![(NodeId(1), node)])
+        }
+
+        /// A window holding these nodes in order, the first of them the
+        /// node under test.
+        fn with_nodes(nodes: Vec<(NodeId, Node)>) -> Self {
             let states = States::default();
             let requests = Requests::default();
             let mut window = Node::new(Role::Window);
-            window.set_children(vec![NodeId(1)]);
+            window.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
             let adapter = Adapter::new(
                 &AppContext::new(None),
                 StateRecorder(states.clone()),
                 TreeUpdate {
-                    nodes: vec![(NodeId(0), window), (NodeId(1), node)],
+                    nodes: [(NodeId(0), window)].into_iter().chain(nodes).collect(),
                     tree: Some(TreeInfo::new(NodeId(0))),
                     tree_id: TreeId::ROOT,
                     focus: NodeId(0),
@@ -2297,9 +2329,23 @@ mod tests {
         }
 
         fn node(&self) -> PlatformNode {
+            self.adapter.platform_node(self.id(0))
+        }
+
+        /// The id of the window's child at `index`, counting only the
+        /// children a reader can reach.
+        fn id(&self, index: usize) -> FullNodeId {
             let root = self.adapter.platform_node(self.adapter.root_id());
-            let id = root.child_at_index(0).unwrap().unwrap();
-            self.adapter.platform_node(id)
+            root.child_at_index(index).unwrap().unwrap()
+        }
+
+        /// The relations of the window's child at `index`, each to the ids
+        /// of its targets.
+        fn relations(&self, index: usize) -> Vec<(RelationType, Vec<FullNodeId>)> {
+            let node = self.adapter.platform_node(self.id(index));
+            let mut relations: Vec<_> = node.relation_set(|id| id).unwrap().into_iter().collect();
+            relations.sort_by_key(|(relation, _)| *relation as u32);
+            relations
         }
 
         /// Replaces the node under test, returning the state changes the
@@ -2598,6 +2644,92 @@ mod tests {
         let harness = Harness::new(disabled(node_with(Role::Slider, &[Action::Increment])));
         assert_eq!(harness.action_names(), ["increment"]);
         assert_eq!(harness.perform(0), (false, vec![]));
+    }
+
+    fn field(invalid: Option<Invalid>) -> Node {
+        let mut node = Node::new(Role::TextInput);
+        node.set_label("Postcode");
+        node.set_value("12");
+        if let Some(invalid) = invalid {
+            node.set_invalid(invalid);
+        }
+        node
+    }
+
+    #[test]
+    fn invalid_input_of_any_kind_is_the_invalid_entry_state() {
+        for invalid in [Invalid::True, Invalid::Spelling, Invalid::Grammar] {
+            let state = Harness::new(field(Some(invalid))).node().state();
+            assert!(state.contains(State::InvalidEntry), "{invalid:?}");
+            assert!(!state.contains(State::Invalid), "{invalid:?}");
+        }
+        let state = Harness::new(field(None)).node().state();
+        assert!(!state.contains(State::InvalidEntry));
+    }
+
+    #[test]
+    fn becoming_invalid_and_valid_again_is_announced() {
+        let mut harness = Harness::new(field(None));
+        assert_eq!(
+            harness.update(field(Some(Invalid::True))),
+            vec![(State::InvalidEntry, true)]
+        );
+        assert_eq!(
+            harness.update(field(None)),
+            vec![(State::InvalidEntry, false)]
+        );
+    }
+
+    /// A field in error, described by a helper label and by a hidden node,
+    /// with an error message; then the helper, the error, and the hidden
+    /// node, which a reader cannot reach.
+    fn described_field() -> Harness {
+        let mut field = field(Some(Invalid::True));
+        field.set_described_by(vec![NodeId(2), NodeId(4)]);
+        field.set_error_message(NodeId(3));
+        let mut helper = Node::new(Role::Label);
+        helper.set_value("Five digits");
+        let mut error = Node::new(Role::Label);
+        error.set_value("Too short");
+        let mut hidden = Node::new(Role::Label);
+        hidden.set_value("Not shown");
+        hidden.set_hidden();
+        Harness::with_nodes(vec![
+            (NodeId(1), field),
+            (NodeId(2), helper),
+            (NodeId(3), error),
+            (NodeId(4), hidden),
+        ])
+    }
+
+    #[test]
+    fn described_by_and_error_message_are_relations_both_ways() {
+        let harness = described_field();
+        let (field, helper, error) = (harness.id(0), harness.id(1), harness.id(2));
+        assert_eq!(
+            harness.relations(0),
+            [
+                (RelationType::DescribedBy, vec![helper]),
+                (RelationType::ErrorMessage, vec![error]),
+            ]
+        );
+        assert_eq!(
+            harness.relations(1),
+            [(RelationType::DescriptionFor, vec![field])]
+        );
+        assert_eq!(
+            harness.relations(2),
+            [(RelationType::ErrorFor, vec![field])]
+        );
+    }
+
+    #[test]
+    fn a_described_by_description_is_the_description() {
+        let harness = described_field();
+        assert_eq!(
+            harness.node().description().unwrap(),
+            "Five digits Not shown"
+        );
     }
 
     #[test]
