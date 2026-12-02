@@ -15,6 +15,22 @@ use crate::{
     node::{FullNodeId, PASSWORD_MASKING_CHARACTER, has_distinct_items},
 };
 
+/// The run before `node` on its line, if its `previous_on_line` names a node in
+/// the tree. A link naming a run the application has since removed ends the
+/// line there, as no link would: a reader asking where a line starts must not
+/// panic the application.
+fn previous_on_line<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+    let id = node.data().previous_on_line()?;
+    node.tree_state.node_by_id(node.id.with_same_tree(id))
+}
+
+/// The run after `node` on its line, as [`previous_on_line`] finds the one
+/// before it.
+fn next_on_line<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+    let id = node.data().next_on_line()?;
+    node.tree_state.node_by_id(node.id.with_same_tree(id))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InnerPosition<'a> {
     pub(crate) node: NodeRef<'a>,
@@ -60,7 +76,7 @@ impl<'a> InnerPosition<'a> {
     }
 
     fn is_line_start(&self) -> bool {
-        self.is_run_start() && self.node.data().previous_on_line().is_none()
+        self.is_run_start() && previous_on_line(&self.node).is_none()
     }
 
     fn is_run_end(&self) -> bool {
@@ -68,7 +84,7 @@ impl<'a> InnerPosition<'a> {
     }
 
     fn is_line_end(&self) -> bool {
-        self.is_run_end() && self.node.data().next_on_line().is_none()
+        self.is_run_end() && next_on_line(&self.node).is_none()
     }
 
     fn is_paragraph_end(&self) -> bool {
@@ -117,11 +133,8 @@ impl<'a> InnerPosition<'a> {
 
     fn line_start(&self) -> Self {
         let mut node = self.node;
-        while let Some(id) = node.data().previous_on_line() {
-            node = node
-                .tree_state
-                .node_by_id(node.id.with_same_tree(id))
-                .unwrap();
+        while let Some(previous) = previous_on_line(&node) {
+            node = previous;
         }
         Self {
             node,
@@ -131,11 +144,8 @@ impl<'a> InnerPosition<'a> {
 
     fn line_end(&self) -> Self {
         let mut node = self.node;
-        while let Some(id) = node.data().next_on_line() {
-            node = node
-                .tree_state
-                .node_by_id(node.id.with_same_tree(id))
-                .unwrap();
+        while let Some(next) = next_on_line(&node) {
+            node = next;
         }
         Self {
             node,
@@ -3178,5 +3188,53 @@ mod tests {
             RangePropertyValue::<Option<usize>>::Mixed.map(|x| x + 1),
             RangePropertyValue::Mixed
         );
+    }
+
+    /// A run whose `previous_on_line` and `next_on_line` name runs the
+    /// application has since removed: the line starts and ends at the run,
+    /// as it would with no links, and nothing a reader asks of it panics.
+    #[test]
+    fn a_line_link_naming_a_removed_run_ends_the_line_there() {
+        use accesskit::{Node, TreeId, TreeInfo, TreeUpdate};
+        const REMOVED_BEFORE: NodeId = NodeId(8);
+        const REMOVED_AFTER: NodeId = NodeId(9);
+        let update = TreeUpdate {
+            nodes: vec![
+                (NodeId(0), {
+                    let mut node = Node::new(Role::Window);
+                    node.set_children(vec![NodeId(1)]);
+                    node
+                }),
+                (NodeId(1), {
+                    let mut node = Node::new(Role::TextInput);
+                    node.set_children(vec![NodeId(2)]);
+                    node
+                }),
+                (NodeId(2), {
+                    let mut node = Node::new(Role::TextRun);
+                    node.set_value("Hello");
+                    node.set_character_lengths([1, 1, 1, 1, 1]);
+                    node.set_word_starts([0]);
+                    node.set_previous_on_line(REMOVED_BEFORE);
+                    node.set_next_on_line(REMOVED_AFTER);
+                    node
+                }),
+            ],
+            tree: Some(TreeInfo::new(NodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(1),
+        };
+        let tree = crate::Tree::new(update, false);
+        let state = tree.state();
+        let node = state.node_by_id(nid(NodeId(1))).unwrap();
+        let range = node.document_range();
+        let (start, end) = (range.start(), range.end());
+        assert!(start.is_line_start());
+        assert!(end.is_line_end());
+        assert!(start.forward_to_line_end() == end);
+        assert!(end.backward_to_line_start() == start);
+        assert_eq!(end.to_line_index(), 0);
+        assert_eq!(node.line_range_from_index(0).unwrap().text(), "Hello");
+        assert!(node.line_range_from_index(1).is_none());
     }
 }
