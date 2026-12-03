@@ -107,3 +107,7 @@ below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and 
   row under Wine 11, and the macOS rows on an Apple silicon Mac, the first run of this fork's macOS tests anywhere. Not
   repaired here: `details` is unread; no text run carries the `invalid` text attribute; Android raises no
   `CONTENT_CHANGE_TYPE_ERROR` event.
+- **2026-12-03.** Android's `InjectingAdapter` panicked on the UI thread when its host view already had an
+  accessibility delegate; it now logs a warning, leaves that delegate in place and installs nothing, and a dropped
+  adapter removes only the delegate carrying its own handle. Asked for by the toolkit wiring the adapter into a
+  NativeActivity's decor view, which nothing there gives a delegate, but a reader must never take an application down.

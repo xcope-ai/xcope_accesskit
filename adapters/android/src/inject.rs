@@ -16,7 +16,7 @@ use jni::{
     objects::{GlobalRef, JClass, JObject, WeakRef},
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
 };
-use log::debug;
+use log::{debug, warn};
 use std::{
     collections::BTreeMap,
     ffi::c_void,
@@ -83,6 +83,38 @@ impl InnerInjectingAdapter {
         self.adapter
             .on_hover_event(&mut *self.activation_handler, action, x, y)
     }
+}
+
+/// What [`InjectingAdapter::new`] does with its host view, decided on the UI
+/// thread from the accessibility delegate the view already has.
+#[derive(Debug, PartialEq, Eq)]
+enum Installing {
+    /// The view has no delegate: the adapter's becomes it, with its hover
+    /// listener.
+    Install,
+    /// The view has a delegate already - the application's own, or another
+    /// adapter's. It is left in place and this adapter installs nothing, so
+    /// no reader ever asks it for a node: it is never activated and publishes
+    /// nothing. A reader of the view keeps what it had, and the application
+    /// keeps running, where it used to panic on the UI thread.
+    Decline,
+}
+
+fn installing(has_delegate: bool) -> Installing {
+    if has_delegate {
+        Installing::Decline
+    } else {
+        Installing::Install
+    }
+}
+
+/// Whether the delegate a view holds, by the adapter handle it carries where
+/// it is one of this crate's, is the one the adapter with `handle` installed.
+/// A dropped adapter takes away its own delegate and never another's: one
+/// that declined, or whose delegate was replaced since, leaves the view's in
+/// place.
+fn installed_by(delegate_handle: Option<jlong>, handle: jlong) -> bool {
+    delegate_handle == Some(handle)
 }
 
 static NEXT_HANDLE: AtomicI64 = AtomicI64::new(0);
@@ -326,6 +358,14 @@ impl Debug for InjectingAdapter {
 }
 
 impl InjectingAdapter {
+    /// Creates an adapter for `host`, installing it as the view's
+    /// accessibility delegate and hover listener on the UI thread.
+    ///
+    /// A view that already has an accessibility delegate keeps it: the
+    /// adapter logs a warning, installs nothing, and stays inert, rather than
+    /// panicking on the UI thread. An adapter replacing one on the same view
+    /// is therefore created after the old one is dropped, whose removal of its
+    /// own delegate is posted to the UI thread first.
     pub fn new(
         env: &mut JNIEnv,
         host: &JObject,
@@ -358,8 +398,12 @@ impl InjectingAdapter {
                     .unwrap()
                     .l()
                     .unwrap();
-                if !prev_delegate.is_null() {
-                    panic!("host already has an accessibility delegate");
+                if installing(!prev_delegate.is_null()) == Installing::Decline {
+                    warn!(
+                        "the host view already has an accessibility delegate; \
+                         leaving it in place and installing none"
+                    );
+                    return;
                 }
                 let delegate = env
                     .new_object(delegate_class, "(J)V", &[handle.into()])
@@ -430,7 +474,7 @@ impl InjectingAdapter {
     }
 }
 
-fn uninstall_delegate(env: &mut JNIEnv, delegate_class: &JClass, host: &JObject) {
+fn uninstall_delegate(env: &mut JNIEnv, delegate_class: &JClass, host: &JObject, handle: jlong) {
     let prev_delegate = env
         .call_method(
             host,
@@ -441,7 +485,19 @@ fn uninstall_delegate(env: &mut JNIEnv, delegate_class: &JClass, host: &JObject)
         .unwrap()
         .l()
         .unwrap();
-    if prev_delegate.is_null() || !env.is_instance_of(&prev_delegate, delegate_class).unwrap() {
+    let delegate_handle = if prev_delegate.is_null()
+        || !env.is_instance_of(&prev_delegate, delegate_class).unwrap()
+    {
+        None
+    } else {
+        Some(
+            env.get_field(&prev_delegate, "adapterHandle", "J")
+                .unwrap()
+                .j()
+                .unwrap(),
+        )
+    };
+    if !installed_by(delegate_handle, handle) {
         return;
     }
     let null = JObject::null();
@@ -463,9 +519,30 @@ fn uninstall_delegate(env: &mut JNIEnv, delegate_class: &JClass, host: &JObject)
 
 impl Drop for InjectingAdapter {
     fn drop(&mut self) {
-        if let Err(err) = self.attach_and_post_to_ui_thread(uninstall_delegate) {
+        let handle = self.handle;
+        if let Err(err) = self.attach_and_post_to_ui_thread(move |env, delegate_class, host| {
+            uninstall_delegate(env, delegate_class, host, handle)
+        }) {
             debug!("error dropping InjectingAdapter: {:#?}", err);
         }
         HANDLE_MAP.lock().unwrap().remove(&self.handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Installing, installed_by, installing};
+
+    #[test]
+    fn a_view_with_a_delegate_is_declined_and_one_without_is_installed() {
+        assert_eq!(installing(true), Installing::Decline);
+        assert_eq!(installing(false), Installing::Install);
+    }
+
+    #[test]
+    fn only_the_adapter_that_installed_a_delegate_takes_it_away() {
+        assert!(installed_by(Some(3), 3));
+        assert!(!installed_by(Some(4), 3), "another adapter's delegate");
+        assert!(!installed_by(None, 3), "no delegate of this crate's");
     }
 }
