@@ -340,7 +340,11 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
 
     fn focus_moved(&mut self, _old_node: Option<&NodeRef>, new_node: Option<&NodeRef>) {
         if let Some(new_node) = new_node {
-            self.queue.push(focus_event(self.context, new_node.id()));
+            // Before the property changes of the same update. When a popup
+            // closes and its trigger takes the focus back, Narrator announces
+            // nothing at all if it hears of the collapse first.
+            self.queue
+                .insert(0, focus_event(self.context, new_node.id()));
         }
     }
 

@@ -111,3 +111,8 @@ below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and 
   accessibility delegate; it now logs a warning, leaves that delegate in place and installs nothing, and a dropped
   adapter removes only the delegate carrying its own handle. Asked for by the toolkit wiring the adapter into a
   NativeActivity's decor view, which nothing there gives a delegate, but a reader must never take an application down.
+- **2026-12-24.** Narrator announced nothing when a popup closed and its trigger took the focus back in the same update:
+  the Windows adapter raised the trigger's `ExpandCollapseState` first and the focus change last. The focus event now
+  goes to the front of the queue. Found by the toolkit listening to a combo box and a date picker; read from Narrator's
+  own trace with each order, twice each. The row reads the queue and was watched to fail under Wine 11 with the event
+  pushed to the back. Upstream has the same order and has not been told.
