@@ -123,3 +123,10 @@ below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and 
   (`_get_combo_box_value`, `AXValue.get_current_value_text`). Heard with Orca over a window: "Size, combo box, Small".
   No event tells of a change, as Chromium raises none for a select: Orca reads the attribute as the popup hands the
   focus back. An empty string is not published, and a text input's is not either, since that is its text.
+- **2026-12-25.** On Linux a list that had only just appeared said `selection-changed`, since each item added already
+  selected put its container down for it. Orca 50 answers that by moving to the chosen child of whatever sent it
+  (`_on_selection_changed`), so a combo box whose list opened on its first option was heard as "Austria, not selected",
+  then as "New Zealand", the one chosen, while Enter took Austria. A container the same update added is passed over now,
+  as one it removed already was; an option that joins a list which stood, or is chosen in one, still says so. Heard over
+  a window, twice each way, and a select opened on its answer still says it. Chromium raises the event as these adapters
+  did, and is heard the same way; Firefox does not. Upstream has not been told.

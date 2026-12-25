@@ -268,7 +268,10 @@ impl<'a> AdapterChangeHandler<'a> {
 
     fn emit_selection_changed(&mut self) {
         for id in self.selection_changed.iter() {
-            if self.removed_nodes.contains(id) {
+            // A container that has only just appeared came with its selection,
+            // and nothing about it changed. Orca moves to the selected child of
+            // whatever sends this, away from the item that has the focus.
+            if self.removed_nodes.contains(id) || self.added_nodes.contains(id) {
                 continue;
             }
             self.adapter
@@ -620,7 +623,10 @@ impl Drop for Adapter {
 #[cfg(test)]
 mod tests {
     use super::Adapter;
-    use crate::{AdapterCallback, AppContext, CacheEvent, Event, InterfaceSet, WindowBounds};
+    use crate::{
+        AdapterCallback, AppContext, CacheEvent, Event, InterfaceSet, NodeIdOrRoot, ObjectEvent,
+        WindowBounds,
+    };
     use accesskit::{
         ActionHandler, ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
     };
@@ -820,5 +826,79 @@ mod tests {
         let ops = ops.lock().unwrap();
         assert_eq!(ops.len(), 1);
         assert!(matches!(ops[0], CacheOp::Removed(_)));
+    }
+
+    /// Keeps which containers were said to have another selection.
+    struct SelectionRecorder(Arc<Mutex<Vec<FullNodeId>>>);
+
+    impl AdapterCallback for SelectionRecorder {
+        fn register_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
+        fn unregister_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
+        fn emit_event(&self, _: &Adapter, event: Event) {
+            if let Event::Object {
+                target: NodeIdOrRoot::Node(id),
+                event: ObjectEvent::SelectionChanged,
+            } = event
+            {
+                self.0.lock().unwrap().push(id);
+            }
+        }
+    }
+
+    fn list(options: &[NodeId], shown: bool) -> Node {
+        let mut list = with_children(Role::ListBox, options);
+        if !shown {
+            list.set_hidden();
+        }
+        list
+    }
+
+    fn option(selected: bool) -> Node {
+        let mut option = Node::new(Role::ListBoxOption);
+        option.set_selected(selected);
+        option
+    }
+
+    #[test]
+    fn a_list_that_appears_does_not_say_its_selection_changed() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let mut adapter = Adapter::new(
+            &AppContext::new(None),
+            SelectionRecorder(heard.clone()),
+            initial_tree(),
+            true,
+            WindowBounds::default(),
+            NoOpActionHandler,
+        );
+        let mut told = |nodes: Vec<(NodeId, Node)>| {
+            adapter.update(update(nodes));
+            std::mem::take(&mut *heard.lock().unwrap()).len()
+        };
+
+        let comes = vec![
+            (
+                NodeId(0),
+                with_children(Role::Window, &[NodeId(1), NodeId(2)]),
+            ),
+            (NodeId(2), list(&[NodeId(3), NodeId(4)], true)),
+            (NodeId(3), option(false)),
+            (NodeId(4), option(true)),
+        ];
+        assert_eq!(told(comes), 0, "the list came with an option selected");
+
+        let other = vec![(NodeId(3), option(true)), (NodeId(4), option(false))];
+        assert_eq!(told(other), 1, "another option was selected");
+
+        let joined = vec![
+            (NodeId(2), list(&[NodeId(3), NodeId(4), NodeId(5)], true)),
+            (NodeId(3), option(false)),
+            (NodeId(5), option(true)),
+        ];
+        assert_eq!(told(joined), 1, "a selected option joined the list");
+
+        let options = [NodeId(3), NodeId(4), NodeId(5)];
+        told(vec![(NodeId(2), list(&options, false))]);
+        let shown = vec![(NodeId(2), list(&options, true))];
+        assert_eq!(told(shown), 0, "the list was hidden and is shown again");
     }
 }
