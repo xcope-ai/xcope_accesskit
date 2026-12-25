@@ -116,3 +116,10 @@ below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and 
   goes to the front of the queue. Found by the toolkit listening to a combo box and a date picker; read from Narrator's
   own trace with each order, twice each. The row reads the queue and was watched to fail under Wine 11 with the event
   pushed to the back. Upstream has the same order and has not been told.
+- **2026-12-25.** A value in words was published nowhere on Linux: the Value interface carries a number, and the adapter
+  read the string only for a label. So a select-only combo box was heard without its answer, "Size, combo box, opens
+  popup" before and after another was chosen. It is the object attribute `valuetext` now, on a combo box and on a node
+  with a numeric value, where Chromium's `ComputeAttributes` puts it and where Orca 50 looks first
+  (`_get_combo_box_value`, `AXValue.get_current_value_text`). Heard with Orca over a window: "Size, combo box, Small".
+  No event tells of a change, as Chromium raises none for a select: Orca reads the attribute as the popup hands the
+  focus back. An empty string is not published, and a text input's is not either, since that is its text.

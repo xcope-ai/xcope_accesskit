@@ -479,8 +479,25 @@ impl NodeWrapper<'_> {
             };
             attributes.insert("haspopup", kind.to_string());
         }
+        // The Value interface carries a number and nothing else, so a value
+        // in words is published as `valuetext`: where Chromium's
+        // `ComputeAttributes` puts the answer of a select and of a range, and
+        // where Orca looks for a combo box's before its text, its selected
+        // child or its name.
+        if self.has_worded_value() {
+            if let Some(value) = self.0.value().filter(|value| !value.is_empty()) {
+                attributes.insert("valuetext", value);
+            }
+        }
 
         attributes
+    }
+
+    /// Whether a value in words is said of this node apart from its text: a
+    /// combo box's answer, and what a range's number is called.
+    fn has_worded_value(&self) -> bool {
+        matches!(self.0.role(), Role::ComboBox | Role::EditableComboBox)
+            || self.0.numeric_value().is_some()
     }
 
     fn is_root(&self) -> bool {
@@ -2430,6 +2447,42 @@ mod tests {
             attributes.get("keyshortcuts").map(String::as_str),
             Some("Control+Shift+T Alt+ArrowDown")
         );
+    }
+
+    #[test]
+    fn a_value_in_words_is_published_as_valuetext() {
+        let valuetext = |node: Node| {
+            let attributes = Harness::new(node).node().attributes().unwrap();
+            attributes.get("valuetext").cloned()
+        };
+        let valued = |role: Role, value: &str| {
+            let mut node = Node::new(role);
+            node.set_label("Size");
+            node.set_value(value);
+            node
+        };
+
+        // A combo box's answer, whether it is picked or typed.
+        for role in [Role::ComboBox, Role::EditableComboBox] {
+            assert_eq!(
+                valuetext(valued(role, "Small")).as_deref(),
+                Some("Small"),
+                "{role:?}"
+            );
+        }
+        // What a range's number is called, beside the number.
+        let mut slider = valued(Role::Slider, "Quiet");
+        slider.set_numeric_value(20.0);
+        assert_eq!(valuetext(slider).as_deref(), Some("Quiet"));
+
+        // Nothing where nothing is chosen, where a range says a number alone,
+        // and where the words are the node's text.
+        assert_eq!(valuetext(valued(Role::ComboBox, "")), None);
+        assert_eq!(valuetext(Node::new(Role::ComboBox)), None);
+        let mut number = Node::new(Role::Slider);
+        number.set_numeric_value(20.0);
+        assert_eq!(valuetext(number), None);
+        assert_eq!(valuetext(valued(Role::TextInput, "Small")), None);
     }
 
     #[test]
