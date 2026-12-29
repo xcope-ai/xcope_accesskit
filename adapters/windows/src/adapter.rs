@@ -10,16 +10,19 @@ use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree, TreeChangeHand
 use hashbrown::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, atomic::Ordering};
-use windows::Win32::{
-    Foundation::*,
-    UI::{Accessibility::*, WindowsAndMessaging::*},
+use windows::{
+    Win32::{
+        Foundation::*,
+        UI::{Accessibility::*, WindowsAndMessaging::*},
+    },
+    core::BSTR,
 };
 
 use crate::{
     context::{ActionHandlerNoMut, ActionHandlerWrapper, Context},
     filters::filter,
     node::{NodeWrapper, PlatformNode},
-    util::{QueuedEvent, StringBuffer},
+    util::{QueuedEvent, StringBuffer, raise_notification},
     window_handle::WindowHandle,
 };
 
@@ -32,11 +35,39 @@ fn focus_event(context: &Arc<Context>, node_id: FullNodeId) -> QueuedEvent {
     }
 }
 
+/// A node that an update has put in error, or in error for another reason.
+struct Refusal {
+    id: FullNodeId,
+    /// Where it is in the tree, since updates come in no order.
+    path: Vec<usize>,
+    name: Option<String>,
+    why: String,
+}
+
+/// Why a node is in error: the text of its error message, or its description
+/// where it names none. Nothing where it is not in error, or gives no reason.
+fn refusal(node: &NodeRef) -> Option<String> {
+    node.data().invalid()?;
+    let message = node.error_message().and_then(|message| {
+        match message.role() {
+            Role::Label => message.value(),
+            _ => message.label(),
+        }
+        .or_else(|| message.label())
+    });
+    message
+        .or_else(|| node.description())
+        .filter(|why| !why.trim().is_empty())
+}
+
 struct AdapterChangeHandler<'a> {
     context: &'a Arc<Context>,
     queue: Vec<QueuedEvent>,
     text_changed: HashSet<FullNodeId>,
     selection_changed: HashMap<FullNodeId, SelectionChanges>,
+    refused: Vec<Refusal>,
+    /// Where the focus was, where it has just come to a node in error.
+    left_for_an_error: Option<Option<FullNodeId>>,
 }
 
 impl<'a> AdapterChangeHandler<'a> {
@@ -46,6 +77,8 @@ impl<'a> AdapterChangeHandler<'a> {
             queue: Vec::new(),
             text_changed: HashSet::new(),
             selection_changed: HashMap::new(),
+            refused: Vec::new(),
+            left_for_an_error: None,
         }
     }
 }
@@ -119,6 +152,55 @@ impl AdapterChangeHandler<'_> {
             changes.added_items.insert(node.id());
         } else {
             changes.removed_items.insert(node.id());
+        }
+    }
+
+    fn note_refusal(&mut self, old_node: &NodeRef, new_node: &NodeRef) {
+        let Some(why) = refusal(new_node) else {
+            return;
+        };
+        if refusal(old_node).as_ref() != Some(&why) {
+            self.refused.push(Refusal {
+                id: new_node.id(),
+                path: new_node.index_path(),
+                name: new_node.label().filter(|name| !name.trim().is_empty()),
+                why,
+            });
+        }
+    }
+
+    /// Has a client say why a node was refused, as the update refuses it.
+    ///
+    /// The property changes beside it say so too, and Narrator says neither
+    /// of them: a form refused at the Enter key was silent until somebody
+    /// came back to the field. So the reason goes out as a notification,
+    /// which a client says as it stands, behind the node's name where the
+    /// focus is elsewhere.
+    ///
+    /// Where the focus has just come to a node in error, as a form hands it to
+    /// the first, a client says that one whole, and the others as they are
+    /// walked to. Only the one just left is said there: it may have been
+    /// judged again as it was left, and lies behind its reader.
+    fn enqueue_refusals(&mut self, tree: &Tree) {
+        let mut refused = std::mem::take(&mut self.refused);
+        if let Some(left) = self.left_for_an_error {
+            refused.retain(|refusal| Some(refusal.id) == left);
+        }
+        refused.sort_by(|a, b| a.path.cmp(&b.path));
+        let focus = tree.state().focus_id();
+        for Refusal { id, name, why, .. } in refused {
+            let words = match name.filter(|_| focus != Some(id)) {
+                Some(name) if name.ends_with(char::is_alphanumeric) => format!("{name}. {why}"),
+                Some(name) => format!("{name} {why}"),
+                None => why,
+            };
+            self.queue.push(QueuedEvent::Notification {
+                element: self
+                    .context
+                    .get_or_create_platform_node(id)
+                    .into_interface(),
+                words: BSTR::from(words),
+            });
         }
     }
 
@@ -271,6 +353,9 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
             self.insert_text_change_if_needed(new_node);
         }
         let old_node_was_filtered_out = filter(old_node) != FilterResult::Include;
+        if !old_node_was_filtered_out && filter(new_node) == FilterResult::Include {
+            self.note_refusal(old_node, new_node);
+        }
         if filter(new_node) != FilterResult::Include {
             if !old_node_was_filtered_out {
                 if old_node.is_dialog() {
@@ -338,8 +423,11 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
         }
     }
 
-    fn focus_moved(&mut self, _old_node: Option<&NodeRef>, new_node: Option<&NodeRef>) {
+    fn focus_moved(&mut self, old_node: Option<&NodeRef>, new_node: Option<&NodeRef>) {
         if let Some(new_node) = new_node {
+            if refusal(new_node).is_some() {
+                self.left_for_an_error = Some(old_node.map(|node| node.id()));
+            }
             // Before the property changes of the same update. When a popup
             // closes and its trigger takes the focus back, Narrator announces
             // nothing at all if it hears of the collapse first.
@@ -488,6 +576,7 @@ impl Adapter {
                 let mut tree = context.tree.write().unwrap();
                 tree.update_and_process_changes(update_factory(), &mut handler);
                 handler.enqueue_selection_changes(&tree);
+                handler.enqueue_refusals(&tree);
                 Some(QueuedEvents(handler.queue))
             }
         }
@@ -665,6 +754,9 @@ impl QueuedEvents {
                         )
                     }
                     .unwrap();
+                }
+                QueuedEvent::Notification { element, words } => {
+                    raise_notification(&element, &words);
                 }
             }
         }

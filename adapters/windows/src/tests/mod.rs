@@ -3,7 +3,7 @@
 // the LICENSE-APACHE file) or the MIT license (found in
 // the LICENSE-MIT file), at your option.
 
-use accesskit::{ActionHandler, ActivationHandler};
+use accesskit::{ActionHandler, ActivationHandler, TreeUpdate};
 use std::{
     cell::RefCell,
     sync::{Arc, Condvar, LazyLock, Mutex},
@@ -67,6 +67,10 @@ fn update_window_focus_state(window: HWND, is_focused: bool) {
     }
 }
 
+/// Hands the adapter the boxed [`TreeUpdate`] the message holds, on the thread
+/// that owns the window.
+const WM_UPDATE_TREE: u32 = WM_APP;
+
 struct WindowCreateParams {
     activation_handler: Box<dyn ActivationHandler>,
     action_handler: Arc<dyn ActionHandlerNoMut + Send + Sync>,
@@ -129,6 +133,16 @@ extern "system" fn wndproc(window: HWND, message: u32, wparam: WPARAM, lparam: L
             update_window_focus_state(window, false);
             LRESULT(0)
         }
+        WM_UPDATE_TREE => {
+            let update = unsafe { Box::from_raw(lparam.0 as *mut TreeUpdate) };
+            let state = unsafe { &*get_window_state(window) };
+            let mut adapter = state.adapter.borrow_mut();
+            if let Some(events) = adapter.update_if_active(|| *update) {
+                drop(adapter);
+                events.raise();
+            }
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }
@@ -173,6 +187,19 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
+    pub(crate) fn update_tree(&self, update: TreeUpdate) {
+        let update = Box::into_raw(Box::new(update));
+        unsafe {
+            PostMessageW(
+                Some(self.window.0),
+                WM_UPDATE_TREE,
+                WPARAM(0),
+                LPARAM(update as _),
+            )
+        }
+        .unwrap();
+    }
+
     pub(crate) fn show_and_focus_window(&self) {
         let _ = unsafe { ShowWindow(self.window.0, SW_SHOW) };
         let _ = unsafe { SetForegroundWindow(self.window.0) };
@@ -335,6 +362,7 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusEventHandler_Impl {
 
 mod forms;
 mod popups;
+mod refusals;
 mod shortcuts;
 mod simple;
 mod subclassed;

@@ -130,3 +130,14 @@ below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and 
   as one it removed already was; an option that joins a list which stood, or is chosen in one, still says so. Heard over
   a window, twice each way, and a select opened on its answer still says it. Chromium raises the event as these adapters
   did, and is heard the same way; Firefox does not. Upstream has not been told.
+- **2026-12-29.** Narrator said nothing as a field was refused: the Windows adapter raises `IsDataValidForForm` and
+  `FullDescription` as changed, and Narrator speaks neither, so a form refused at Enter was silent until its reader came
+  back to the field. Orca says it by itself. The adapter now raises a notification beside the property changes
+  (`UiaRaiseNotificationEvent`, as "other" and "all": it neither cuts off what is being said nor is cut off by the
+  next), with the text of the error message, or the description where the node names none. It says so as a node is put
+  in error and as the reason changes, behind the node's name where the focus is elsewhere; not of a node that comes in
+  error, and, where the focus has just come to a node in error, of none but the one it has left, which may have been
+  judged again as it was left. The function came with Windows 10 1709 and is looked up, not imported, so that a program
+  still starts on an older one. Heard with Narrator (10.0.26100) over a window of this adapter's alone and one of the
+  toolkit's: "That is no code" at the Enter, "Phone, edit, Give a number, Invalid" and "Email. It has no domain" by Tab
+  from one field in error to the next. Upstream has not been told.

@@ -7,17 +7,18 @@ use accesskit::{Color, Point, TextAlign, TextDecorationStyle};
 use accesskit_consumer::{TextRangePropertyValue, TreeState};
 use std::{
     cell::RefCell,
+    ffi::c_void,
     fmt::{self, Write},
     mem::ManuallyDrop,
     ops::{Deref, DerefMut},
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 use windows::{
     Win32::{
         Foundation::*,
         Globalization::*,
         Graphics::Gdi::*,
-        System::{Com::*, Ole::*, Variant::*},
+        System::{Com::*, LibraryLoader::*, Ole::*, Variant::*},
         UI::{Accessibility::*, WindowsAndMessaging::*},
     },
     core::*,
@@ -343,6 +344,49 @@ pub(crate) enum QueuedEvent {
         old_value: VARIANT,
         new_value: VARIANT,
     },
+    /// Words for a client to say, about an element.
+    Notification {
+        element: IRawElementProviderSimple,
+        words: BSTR,
+    },
+}
+
+type RaiseNotificationEvent = unsafe extern "system" fn(
+    provider: *mut c_void,
+    kind: NotificationKind,
+    processing: NotificationProcessing,
+    display_string: *mut c_void,
+    activity_id: *mut c_void,
+) -> HRESULT;
+
+/// Asks clients to say `words`, once they have said what they are saying.
+///
+/// `UiaRaiseNotificationEvent` came with Windows 10 version 1709 and is looked
+/// up rather than imported, since a process that imports it does not start on
+/// anything older. There, and under Wine, nothing is said. Neither is an
+/// error of it a reason to fail: whatever it says, the properties say as well.
+pub(crate) fn raise_notification(element: &IRawElementProviderSimple, words: &BSTR) {
+    static RAISE: OnceLock<Option<RaiseNotificationEvent>> = OnceLock::new();
+    let raise = RAISE.get_or_init(|| unsafe {
+        let module = GetModuleHandleW(w!("uiautomationcore.dll")).ok()?;
+        let found = GetProcAddress(module, s!("UiaRaiseNotificationEvent"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            RaiseNotificationEvent,
+        >(found))
+    });
+    if let Some(raise) = raise {
+        let activity = BSTR::from("accesskit.invalid");
+        let _ = unsafe {
+            raise(
+                element.as_raw(),
+                NotificationKind_Other,
+                NotificationProcessing_All,
+                words.as_ptr() as *mut c_void,
+                activity.as_ptr() as *mut c_void,
+            )
+        };
+    }
 }
 
 pub(crate) fn not_implemented() -> Error {
