@@ -361,6 +361,7 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusEventHandler_Impl {
 }
 
 mod forms;
+mod live_regions;
 mod popups;
 mod refusals;
 mod shortcuts;

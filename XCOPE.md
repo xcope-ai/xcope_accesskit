@@ -141,3 +141,7 @@ below, the Nix flake and Forgejo workflows that stand in for upstream's CI, and 
   still starts on an older one. Heard with Narrator (10.0.26100) over a window of this adapter's alone and one of the
   toolkit's: "That is no code" at the Enter, "Phone, edit, Give a number, Invalid" and "Email. It has no domain" by Tab
   from one field in error to the next. Upstream has not been told.
+- **2026-12-29.** Narrator said a live region twice, "Nothing was saved, Nothing was saved", where its value is its name
+  over again. The toolkit gives a region both, since the macOS adapter says a region by its value and Windows by its
+  name; Narrator says the name and then the value. Such a region offers no `ValuePattern` now, unless it is a text
+  input. Heard once over the toolkit's window. Upstream has not been told.

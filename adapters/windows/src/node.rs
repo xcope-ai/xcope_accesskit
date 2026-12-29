@@ -620,7 +620,20 @@ impl NodeWrapper<'_> {
         if self.node.supports_url() {
             return true;
         }
-        self.node.has_value() && !self.node.label_comes_from_value()
+        self.node.has_value()
+            && !self.node.label_comes_from_value()
+            && !self.is_named_by_its_words()
+    }
+
+    /// Whether this is a live region whose value is its name over again, as a
+    /// toolkit has it whose words are to be heard on macOS as well, where a
+    /// region is said by its value. Narrator says a region's name and then its
+    /// value, so it said such a one twice. Not a text input inside one, whose
+    /// value is what is typed, its name or not.
+    fn is_named_by_its_words(&self) -> bool {
+        self.node.live() != Live::Off
+            && !self.node.is_text_input()
+            && self.node.value() == self.node.label()
     }
 
     fn is_range_value_pattern_supported(&self) -> bool {
